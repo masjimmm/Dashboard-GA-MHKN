@@ -99,15 +99,27 @@ export function loadPdfSignatureConfig(): PdfSignatureConfig {
   }
 }
 
-export function savePdfSignatureConfig(config: PdfSignatureConfig): void {
+export function savePdfSignatureConfig(config: PdfSignatureConfig, emitSyncEvent = true): void {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+  if (emitSyncEvent) {
+    window.dispatchEvent(
+      new CustomEvent('mhkn-ga-data-mutated', {
+        detail: { source: 'pdf-signature-settings', at: Date.now() },
+      }),
+    );
+  }
 }
 
 export function resetPdfSignatureConfig(): PdfSignatureConfig {
   const defaults = getDefaultPdfSignatureConfig();
   if (typeof window !== 'undefined') {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(defaults));
+    window.dispatchEvent(
+      new CustomEvent('mhkn-ga-data-mutated', {
+        detail: { source: 'pdf-signature-reset', at: Date.now() },
+      }),
+    );
   }
   return defaults;
 }

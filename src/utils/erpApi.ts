@@ -23,6 +23,7 @@ import type {
   FacilityTourRecord,
   FleetOperationalLogRecord,
   GaBudgetRecord,
+  GaDivisionKey,
   GaLicenseRecord,
   GeneratedReportPayload,
   GoogleAccountRequestRecord,
@@ -33,15 +34,18 @@ import type {
   HygieneMonthlyCleaningRecord,
   HygieneMonthlyFormType,
   HygieneRefillLogRecord,
+  InspectionCheckItem,
   InspectionRecord,
   LocationRecord,
   MasterItemRecord,
   MonthlyRiskRecord,
   MortuaryApdChecklistRecord,
+  MortuaryApdItem,
   MortuaryRecord,
   OperationalChecklistMonitorRecord,
   ParkingCardRecord,
   ParkingTransactionRecord,
+  ReportCategory,
   ReportHistoryRecord,
   RolePermissionEntry,
   SlaRecord,
@@ -56,6 +60,27 @@ import type {
   VehicleUsageRecord,
   VehicleWashScheduleRecord,
 } from '../types/erp';
+import {
+  calculateDistance,
+  calculateNetRevenue,
+  deriveSlaStatus,
+  getLocalIsoDate,
+  normalizeDashboardAccessRules,
+  normalizeFacilityTourDivisionScope,
+} from './erpLogic';
+import {
+  appendActivityLog,
+  buildDashboardSummaryFromLocalDb,
+  buildPermissionsForRole,
+  createSlaRecordLocal,
+  getPublicVehicleCatalog,
+  loadActiveSession,
+  loadLocalErpDb,
+  resolvePinProfile,
+  saveLocalErpDb,
+  uid,
+  type LocalErpDatabase,
+} from './localErpStore';
 
 export class ErpApiError extends Error {
   status: number;
@@ -65,107 +90,180 @@ export class ErpApiError extends Error {
   }
 }
 
-async function req<T>(url: string, options: RequestInit = {}, token?: string | null): Promise<T> {
-  const headers = new Headers(options.headers);
-  if (options.body && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+function getActorFromToken(db: LocalErpDatabase, token?: string | null): ErpUser | null {
+  const session = loadActiveSession();
+  if (session && (!token || session.token === token)) {
+    return session.user;
   }
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-  const res = await fetch(url, { ...options, headers });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new ErpApiError(
-      typeof data?.error === 'string' ? data.error : `Permintaan gagal (${res.status})`,
-      res.status,
-    );
-  }
-  return data as T;
+  if (!token) return null;
+  if (token.includes('admin')) return db.users.find((u) => u.roleCode === 'SUPER_ADMIN') ?? db.users[0] ?? null;
+  if (token.includes('security')) return db.users.find((u) => u.pinProfileKey === 'security') ?? null;
+  if (token.includes('linen')) return db.users.find((u) => u.pinProfileKey === 'linen') ?? null;
+  if (token.includes('cleaning')) return db.users.find((u) => u.pinProfileKey === 'cleaning') ?? null;
+  return db.users[0] ?? null;
+}
+
+function ok<T>(value: T): Promise<T> {
+  return Promise.resolve(value);
 }
 
 export const erpApi = {
-  getAuthStatus: () => req<ErpAuthStatus>('/api/erp/auth/status'),
-  getAuthDepartments: () =>
-    req<{ departments: Array<{ id: string; code: string; name: string }> }>('/api/erp/auth/departments'),
-  claimSuperAdmin: (body: { name: string; email: string; password: string }) =>
-    req<{ token: string; user: ErpUser; permissions: RolePermissionEntry[]; recoveryKey?: string }>(
-      '/api/erp/auth/claim-super-admin',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-  registerStaff: (body: { name: string; email: string; employeeId?: string; departmentId?: string; password: string }) =>
-    req<{ token: string; user: ErpUser; permissions: RolePermissionEntry[] }>(
-      '/api/erp/auth/register-staff',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-  login: (body: { email: string; password: string; portalScope?: 'admin' | 'user'; loginRole?: ErpRoleCode }) =>
-    req<{ token: string; user: ErpUser; permissions: RolePermissionEntry[] }>(
-      '/api/erp/auth/login',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-  pinLogin: (body: { pin: string; officerName?: string }) =>
-    req<{
-      token: string;
-      user: ErpUser;
-      permissions: RolePermissionEntry[];
-      targetMenu?: string;
-    }>('/api/erp/auth/pin-login', { method: 'POST', body: JSON.stringify(body) }),
-  updateProfileName: (token: string, name: string) =>
-    req<{ updated: boolean; name: string }>(
-      '/api/erp/auth/profile-name',
-      { method: 'PATCH', body: JSON.stringify({ name }) },
-      token,
-    ),
-  manualAccess: (body: { username: string; pin: string; loginRole?: ErpRoleCode }) =>
-    req<{
-      token?: string;
-      user?: ErpUser;
-      permissions?: RolePermissionEntry[];
-      created?: boolean;
-      pendingApproval?: boolean;
-      message?: string;
-      recoveryKey?: string;
-    }>('/api/erp/auth/manual-access', { method: 'POST', body: JSON.stringify(body) }),
-  recoverSuperAdmin: (body: { username: string; newPin: string; recoveryKey?: string }) =>
-    req<{ token: string; user: ErpUser; permissions: RolePermissionEntry[]; recoveryKey: string }>(
-      '/api/erp/auth/recover-super-admin',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-  verifyRecoveryKey: (body: { recoveryKey: string }) =>
-    req<{ token: string; user: ErpUser; permissions: RolePermissionEntry[] }>(
-      '/api/erp/auth/verify-recovery-key',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-  googleRegister: (body: { name: string; email: string; pin: string; departmentId?: string }) =>
-    req<{ registered: boolean; requestId: string; email: string; adminStatus: string; message: string }>(
-      '/api/erp/auth/google-register',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-  googleLogin: (body: { email: string; otp?: string; pin?: string }) =>
-    req<{ token: string; user: ErpUser; permissions: RolePermissionEntry[]; firstActivation?: boolean }>(
-      '/api/erp/auth/google-login',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-  googleSso: (body: { accessToken: string }) =>
-    req<{
-      token: string;
-      user: ErpUser;
-      permissions: RolePermissionEntry[];
-      autoProvisioned?: boolean;
-      recoveryKey?: string;
-    }>('/api/erp/auth/google-sso', { method: 'POST', body: JSON.stringify(body) }),
-  getDashboard: (token: string, dateFrom?: string, dateTo?: string, meetingDate?: string) => {
-    const params = new URLSearchParams();
-    if (dateFrom && dateTo) {
-      params.set('dateFrom', dateFrom);
-      params.set('dateTo', dateTo);
-    }
-    if (meetingDate) {
-      params.set('meetingDate', meetingDate);
-    }
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    return req<ErpDashboardSummary>(`/api/erp/dashboard${qs}`, {}, token);
+  getAuthStatus: (): Promise<ErpAuthStatus> => {
+    const db = loadLocalErpDb();
+    return ok({
+      superAdminClaimed: true,
+      envAdminConfigured: true,
+      hasDbSuperAdmin: true,
+      totalUsers: db.users.length,
+    });
   },
+
+  getAuthDepartments: () => {
+    const db = loadLocalErpDb();
+    return ok({
+      departments: db.departments.map((d) => ({ id: d.id, code: d.code, name: d.name })),
+    });
+  },
+
+  claimSuperAdmin: (body: { name: string; email: string; password: string }) => {
+    const res = resolvePinProfile('6666', body.name);
+    if (!res) return Promise.reject(new ErpApiError('Gagal mengaktifkan Super Admin lokal.', 400));
+    return ok({ ...res, recoveryKey: 'MHKN-GA-LOCAL-6666' });
+  },
+
+  registerStaff: (body: { name: string; email: string; employeeId?: string; departmentId?: string; password: string }) => {
+    const db = loadLocalErpDb();
+    const dept = db.departments.find((d) => d.id === body.departmentId) ?? db.departments[0];
+    const newUser: ErpUser = {
+      id: uid('usr'),
+      name: body.name.trim() || 'Staff GA',
+      email: body.email.trim() || 'staff.ga@mhkn.local',
+      employeeId: body.employeeId?.trim() || `GA-${Math.floor(1000 + Math.random() * 9000)}`,
+      roleId: 'role-user',
+      roleCode: 'USER',
+      roleName: 'Petugas Operasional Bagian',
+      departmentId: dept?.id ?? null,
+      departmentName: dept?.name ?? null,
+      divisionScope: dept?.name ?? 'General Affairs',
+      subDivisionScope: 'Operasional',
+      status: 'Aktif',
+      createdAt: new Date().toISOString(),
+    };
+    db.users.push(newUser);
+    saveLocalErpDb(db, 'register-staff');
+    return ok({
+      token: `local-user-${newUser.id}`,
+      user: newUser,
+      permissions: buildPermissionsForRole('USER'),
+    });
+  },
+
+  login: (body: { email: string; password: string; portalScope?: 'admin' | 'user'; loginRole?: ErpRoleCode }) => {
+    const pin = body.password.trim();
+    const resolved = resolvePinProfile(pin) ?? resolvePinProfile('6666');
+    if (!resolved) {
+      return Promise.reject(new ErpApiError('Kredensial tidak valid.', 401));
+    }
+    return ok({ token: resolved.token, user: resolved.user, permissions: resolved.permissions });
+  },
+
+  pinLogin: (body: { pin: string; officerName?: string }) => {
+    const resolved = resolvePinProfile(body.pin, body.officerName);
+    if (!resolved) {
+      return Promise.reject(
+        new ErpApiError(
+          'PIN 4-digit tidak sesuai. Gunakan 1111 (Security), 2222 (Linen), 3333 (Cleaning Service), atau 6666 (Admin GA).',
+          401,
+        ),
+      );
+    }
+    return ok({
+      token: resolved.token,
+      user: resolved.user,
+      permissions: resolved.permissions,
+      targetMenu: resolved.targetMenu,
+    });
+  },
+
+  updateProfileName: (token: string, name: string) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const trimmed = name.trim();
+    if (actor && trimmed) {
+      const idx = db.users.findIndex((u) => u.id === actor.id);
+      if (idx >= 0) {
+        db.users[idx] = { ...db.users[idx], name: trimmed };
+      }
+      appendActivityLog(db, { ...actor, name: trimmed }, 'profile', 'UPDATE', 'user', actor.id, `Perbarui nama petugas menjadi ${trimmed}`);
+      saveLocalErpDb(db, 'profile-name');
+    }
+    return ok({ updated: true, name: trimmed });
+  },
+
+  manualAccess: (body: { username: string; pin: string; loginRole?: ErpRoleCode }) => {
+    const resolved = resolvePinProfile(body.pin, body.username);
+    if (!resolved) {
+      return Promise.reject(new ErpApiError('PIN tidak dikenali.', 401));
+    }
+    return ok({
+      token: resolved.token,
+      user: resolved.user,
+      permissions: resolved.permissions,
+      created: false,
+    });
+  },
+
+  recoverSuperAdmin: (body: { username: string; newPin: string; recoveryKey?: string }) => {
+    const res = resolvePinProfile('6666', body.username)!;
+    return ok({ ...res, recoveryKey: 'MHKN-GA-LOCAL-6666' });
+  },
+
+  verifyRecoveryKey: (_body: { recoveryKey: string }) => {
+    const res = resolvePinProfile('6666')!;
+    return ok({ token: res.token, user: res.user, permissions: res.permissions });
+  },
+
+  googleRegister: (body: { name: string; email: string; pin: string; departmentId?: string }) => {
+    const db = loadLocalErpDb();
+    const reqRec: GoogleAccountRequestRecord = {
+      id: uid('greq'),
+      name: body.name,
+      email: body.email,
+      departmentId: body.departmentId ?? null,
+      departmentName: db.departments.find((d) => d.id === body.departmentId)?.name ?? null,
+      adminStatus: 'Menunggu Persetujuan',
+      otpVerified: false,
+      otpExpiresAt: null,
+      reviewedBy: null,
+      reviewedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    db.googleRequests.unshift(reqRec);
+    saveLocalErpDb(db, 'google-register');
+    return ok({
+      registered: true,
+      requestId: reqRec.id,
+      email: body.email,
+      adminStatus: reqRec.adminStatus,
+      message: 'Permintaan registrasi disimpan secara lokal.',
+    });
+  },
+
+  googleLogin: (body: { email: string; otp?: string; pin?: string }) => {
+    const res = resolvePinProfile(body.pin || '6666')!;
+    return ok({ token: res.token, user: res.user, permissions: res.permissions, firstActivation: false });
+  },
+
+  googleSso: (_body: { accessToken: string }) => {
+    const res = resolvePinProfile('6666')!;
+    return ok({ token: res.token, user: res.user, permissions: res.permissions, autoProvisioned: false });
+  },
+
+  getDashboard: (_token: string, _dateFrom?: string, _dateTo?: string, meetingDate?: string): Promise<ErpDashboardSummary> => {
+    const db = loadLocalErpDb();
+    return ok(buildDashboardSummaryFromLocalDb(db, meetingDate));
+  },
+
   createFacilityTour: (
     token: string,
     body: {
@@ -183,39 +281,98 @@ export const erpApi = {
       photoAttachments?: FacilityTourPhotoAttachment[];
       signatureData?: string | null;
     },
-  ) =>
-    req<{ id: string; tourCode: string }>(
-      '/api/erp/dashboard/facility-tours',
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
+  ) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const nowIso = new Date().toISOString();
+    const id = uid('ft');
+    const tourCode = `FT-${new Date().getFullYear()}-${String(db.facilityTours.length + 1).padStart(3, '0')}`;
+    const divisionScope =
+      body.divisionScope ||
+      (body.responsibleUnit ? normalizeFacilityTourDivisionScope(body.responsibleUnit) : 'General Affairs');
+    const rec: FacilityTourRecord = {
+      id,
+      tourCode,
+      tourDate: getLocalIsoDate(),
+      dueDate: body.dueDate || getLocalIsoDate(),
+      area: body.area,
+      divisionScope,
+      subDivisionScope: body.subDivisionScope || 'Umum',
+      responsibleUnit: body.responsibleUnit,
+      findingTitle: body.findingTitle,
+      pic: body.pic || actor?.name || 'Petugas GA',
+      priority: body.priority || 'Sedang',
+      followUpAction: body.followUpAction || '',
+      photoAttachmentId: body.photoAttachmentId ?? null,
+      photoName: body.photoName ?? null,
+      photoAttachments: body.photoAttachments,
+      signatureData: body.signatureData ?? null,
+      status: 'Temuan Baru',
+      updatedAt: nowIso,
+    };
+    db.facilityTours.unshift(rec);
+    appendActivityLog(db, actor, 'dashboard-facility-tour', 'CREATE', 'facility_tour', id, `Temuan baru ${tourCode}: ${rec.findingTitle}`);
+    saveLocalErpDb(db, 'facility-tour-create');
+    return ok({ id, tourCode });
+  },
+
   getFacilityTourHistory: (
-    token: string,
+    _token: string,
     options?: { division?: string; status?: 'Selesai' | 'Aktif' | 'Semua' },
   ) => {
-    const params = new URLSearchParams();
-    if (options?.division) params.set('division', options.division);
-    if (options?.status) params.set('status', options.status);
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    return req<{ items: FacilityTourRecord[] }>(`/api/erp/dashboard/facility-tours/history${qs}`, {}, token);
+    const db = loadLocalErpDb();
+    let items = [...db.facilityTours];
+    if (options?.division && options.division !== 'Semua Bagian') {
+      const target = options.division.toLowerCase();
+      items = items.filter(
+        (t) =>
+          (t.divisionScope || '').toLowerCase() === target ||
+          (t.responsibleUnit || '').toLowerCase().includes(target),
+      );
+    }
+    if (options?.status === 'Selesai') {
+      items = items.filter((t) => t.status === 'Selesai');
+    } else if (options?.status === 'Aktif') {
+      items = items.filter((t) => t.status !== 'Selesai');
+    }
+    return ok({ items });
   },
+
   updateFacilityTour: (
     token: string,
     id: string,
     body: { status?: 'Temuan Baru' | 'Dalam Proses' | 'Selesai'; followUpAction?: string; dueDate?: string },
-  ) =>
-    req<{ updated: boolean }>(
-      `/api/erp/dashboard/facility-tours/${id}`,
-      { method: 'PATCH', body: JSON.stringify(body) },
-      token,
-    ),
-  getOperationalChecklists: (token: string, division?: string, cadence?: string) => {
-    const params = new URLSearchParams();
-    if (division) params.set('division', division);
-    if (cadence) params.set('cadence', cadence);
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    return req<{ items: OperationalChecklistMonitorRecord[] }>(`/api/erp/operational-checklists${qs}`, {}, token);
+  ) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const idx = db.facilityTours.findIndex((t) => t.id === id);
+    if (idx >= 0) {
+      const nowIso = new Date().toISOString();
+      db.facilityTours[idx] = {
+        ...db.facilityTours[idx],
+        ...body,
+        completedAt: body.status === 'Selesai' ? nowIso : db.facilityTours[idx].completedAt,
+        completedBy: body.status === 'Selesai' ? actor?.name || 'Petugas GA' : db.facilityTours[idx].completedBy,
+        updatedAt: nowIso,
+      };
+      appendActivityLog(db, actor, 'dashboard-facility-tour', 'UPDATE', 'facility_tour', id, `Update status Facility Tour ${db.facilityTours[idx].tourCode}`);
+      saveLocalErpDb(db, 'facility-tour-update');
+    }
+    return ok({ updated: true });
   },
+
+  getOperationalChecklists: (_token: string, division?: string, cadence?: string) => {
+    const db = loadLocalErpDb();
+    let items = [...db.operationalChecklists];
+    if (division && division !== 'Semua Bagian') {
+      items = items.filter((i) => i.divisionScope.toLowerCase() === division.toLowerCase());
+    }
+    if (cadence) {
+      items = items.filter((i) => i.cadence.toLowerCase() === cadence.toLowerCase());
+    }
+    return ok({ items });
+  },
+
   createOperationalChecklist: (
     token: string,
     body: {
@@ -227,56 +384,117 @@ export const erpApi = {
       dueDate?: string;
       items: ChecklistDetailItem[];
     },
-  ) =>
-    req<{ id: string; checklistCode: string; status: string }>(
-      '/api/erp/operational-checklists',
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
+  ) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('oc');
+    const checklistCode = `CHK-${body.cadence[0]}-${String(db.operationalChecklists.length + 1).padStart(3, '0')}`;
+    const totalItems = body.items.length;
+    const completedItems = body.items.filter((i) => i.checked).length;
+    const completionRate = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
+    const status: OperationalChecklistMonitorRecord['status'] =
+      completedItems === 0 ? 'Belum Mulai' : completedItems >= totalItems ? 'Selesai' : 'Berjalan';
+    const rec: OperationalChecklistMonitorRecord = {
+      id,
+      checklistCode,
+      cadence: body.cadence,
+      divisionScope: body.divisionScope,
+      subDivisionScope: body.subDivisionScope || 'Umum',
+      title: body.title,
+      pic: body.pic || actor?.name || 'Petugas GA',
+      dueDate: body.dueDate || getLocalIsoDate(),
+      completedItems,
+      totalItems,
+      completionRate,
+      status,
+      items: body.items,
+    };
+    db.operationalChecklists.unshift(rec);
+    appendActivityLog(db, actor, 'dashboard-operational-checklist', 'CREATE', 'operational_checklist', id, `Buat checklist ${checklistCode}`);
+    saveLocalErpDb(db, 'op-checklist-create');
+    return ok({ id, checklistCode, status });
+  },
+
   updateOperationalChecklist: (
     token: string,
     id: string,
     body: { status?: 'Belum Mulai' | 'Berjalan' | 'Selesai'; completedItems?: number; items?: ChecklistDetailItem[]; pic?: string; dueDate?: string },
-  ) =>
-    req<{ updated: boolean }>(
-      `/api/erp/operational-checklists/${id}`,
-      { method: 'PATCH', body: JSON.stringify(body) },
-      token,
-    ),
+  ) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const idx = db.operationalChecklists.findIndex((i) => i.id === id);
+    if (idx >= 0) {
+      const cur = db.operationalChecklists[idx];
+      const items = body.items ?? cur.items ?? [];
+      const totalItems = items.length || cur.totalItems;
+      const completedItems =
+        body.items !== undefined
+          ? body.items.filter((x) => x.checked).length
+          : body.completedItems ?? cur.completedItems;
+      const completionRate = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
+      const status =
+        body.status ??
+        (completedItems === 0 ? 'Belum Mulai' : completedItems >= totalItems ? 'Selesai' : 'Berjalan');
+      db.operationalChecklists[idx] = {
+        ...cur,
+        ...body,
+        items,
+        totalItems,
+        completedItems,
+        completionRate,
+        status,
+      };
+      appendActivityLog(db, actor, 'dashboard-operational-checklist', 'UPDATE', 'operational_checklist', id, `Update checklist ${cur.checklistCode}`);
+      saveLocalErpDb(db, 'op-checklist-update');
+    }
+    return ok({ updated: true });
+  },
+
   createWorkProgram: (
     token: string,
-    body: {
-      title: string;
-      divisionScope?: string;
-      monthPeriod?: string;
-      pic?: string;
-      targetDate?: string;
-      notes?: string;
-    },
-  ) =>
-    req<{ id: string; programCode: string }>(
-      '/api/erp/dashboard/work-programs',
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
+    body: { title: string; divisionScope?: string; monthPeriod?: string; pic?: string; targetDate?: string; notes?: string },
+  ) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('wp');
+    const programCode = `PRG-${new Date().getFullYear()}-${String(db.workPrograms.length + 1).padStart(2, '0')}`;
+    db.workPrograms.unshift({
+      id,
+      programCode,
+      monthPeriod: body.monthPeriod || getLocalIsoDate().slice(0, 7),
+      divisionScope: body.divisionScope || 'General Affairs',
+      title: body.title,
+      pic: body.pic || actor?.name || 'Admin GA',
+      targetDate: body.targetDate || getLocalIsoDate(),
+      progressPct: 0,
+      status: 'Belum Mulai',
+      notes: body.notes || '',
+    });
+    saveLocalErpDb(db, 'work-program-create');
+    return ok({ id, programCode });
+  },
+
   updateWorkProgram: (
-    token: string,
+    _token: string,
     id: string,
     body: { progressPct?: number; status?: 'Belum Mulai' | 'Berjalan' | 'Selesai'; notes?: string },
-  ) =>
-    req<{ updated: boolean }>(
-      `/api/erp/dashboard/work-programs/${id}`,
-      { method: 'PATCH', body: JSON.stringify(body) },
-      token,
-    ),
-  getRisks: (token: string, monthPeriod?: string) => {
-    const qs = monthPeriod ? `?monthPeriod=${encodeURIComponent(monthPeriod)}` : '';
-    return req<{ monthPeriod: string; risks: MonthlyRiskRecord[] }>(
-      `/api/erp/dashboard/risks${qs}`,
-      {},
-      token,
-    );
+  ) => {
+    const db = loadLocalErpDb();
+    const idx = db.workPrograms.findIndex((w) => w.id === id);
+    if (idx >= 0) {
+      db.workPrograms[idx] = { ...db.workPrograms[idx], ...body };
+      saveLocalErpDb(db, 'work-program-update');
+    }
+    return ok({ updated: true });
   },
+
+  getRisks: (_token: string, monthPeriod?: string) => {
+    const db = loadLocalErpDb();
+    const targetPeriod = monthPeriod || getLocalIsoDate().slice(0, 7);
+    const risks = monthPeriod ? db.risks.filter((r) => r.monthPeriod === targetPeriod) : db.risks;
+    return ok({ monthPeriod: targetPeriod, risks });
+  },
+
   createRisk: (
     token: string,
     body: {
@@ -289,26 +507,47 @@ export const erpApi = {
       pic?: string;
       monthPeriod?: string;
     },
-  ) =>
-    req<{ id: string; riskCode: string; monthPeriod?: string }>(
-      '/api/erp/dashboard/risks',
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
+  ) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('rsk');
+    const riskCode = `RSK-${new Date().getFullYear()}-${String(db.risks.length + 1).padStart(2, '0')}`;
+    const mp = body.monthPeriod || getLocalIsoDate().slice(0, 7);
+    db.risks.unshift({
+      id,
+      riskCode,
+      monthPeriod: mp,
+      divisionScope: body.divisionScope || 'General Affairs',
+      riskTitle: body.riskTitle,
+      riskLevel: body.riskLevel || 'Sedang',
+      impact: body.impact || '',
+      mitigationPlan: body.mitigationPlan || '',
+      mitigationStatus: 'Terbuka',
+      followUp: body.followUp || '',
+      pic: body.pic || actor?.name || 'Admin GA',
+    });
+    saveLocalErpDb(db, 'risk-create');
+    return ok({ id, riskCode, monthPeriod: mp });
+  },
+
   updateRisk: (
-    token: string,
+    _token: string,
     id: string,
     body: {
       mitigationStatus?: 'Terbuka' | 'Dalam Mitigasi' | 'Terkendali';
       followUp?: string;
       riskLevel?: 'Rendah' | 'Sedang' | 'Tinggi' | 'Kritis';
     },
-  ) =>
-    req<{ updated: boolean }>(
-      `/api/erp/dashboard/risks/${id}`,
-      { method: 'PATCH', body: JSON.stringify(body) },
-      token,
-    ),
+  ) => {
+    const db = loadLocalErpDb();
+    const idx = db.risks.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.risks[idx] = { ...db.risks[idx], ...body };
+      saveLocalErpDb(db, 'risk-update');
+    }
+    return ok({ updated: true });
+  },
+
   createMeetingBooking: (
     token: string,
     body: {
@@ -321,300 +560,1355 @@ export const erpApi = {
       notes?: string;
       targetRoomName?: string;
     },
-  ) =>
-    req<{ id: string }>(
-      '/api/erp/dashboard/meeting-bookings',
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
-  deleteMeetingBooking: (token: string, id: string) =>
-    req<{ deleted: boolean }>(
-      `/api/erp/dashboard/meeting-bookings/${id}`,
-      { method: 'DELETE' },
-      token,
-    ),
+  ) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('mb');
+    db.meetingBookings.push({
+      id,
+      roomId: body.roomId,
+      bookingDate: body.bookingDate,
+      slotLabel: body.slotLabel,
+      title: body.title || 'Rapat Operasional GA',
+      organizer: body.organizer || actor?.name || 'Admin GA',
+      divisionScope: body.divisionScope || 'General Affairs',
+      notes: body.notes,
+      targetRoomName: body.targetRoomName,
+    });
+    saveLocalErpDb(db, 'meeting-booking-create');
+    return ok({ id });
+  },
+
+  deleteMeetingBooking: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.meetingBookings = db.meetingBookings.filter((b) => b.id !== id);
+    saveLocalErpDb(db, 'meeting-booking-delete');
+    return ok({ deleted: true });
+  },
+
   uploadAttachment: (
-    token: string,
+    _token: string,
     body: { entityType: string; entityId?: string; fileName: string; mimeType: string; dataBase64: string },
-  ) => req<{ id: string; fileName: string; fileSize: number }>('/api/erp/attachments', { method: 'POST', body: JSON.stringify(body) }, token),
-  getAttachment: (token: string, id: string) =>
-    req<{ id: string; fileName: string; mimeType: string; dataBase64: string }>(`/api/erp/attachments/${id}`, {}, token),
+  ) => {
+    const db = loadLocalErpDb();
+    const id = uid('att');
+    const fileSize = Math.round((body.dataBase64.length * 3) / 4);
+    db.attachments[id] = {
+      id,
+      entityType: body.entityType,
+      entityId: body.entityId || '',
+      fileName: body.fileName,
+      mimeType: body.mimeType,
+      dataBase64: body.dataBase64,
+      fileSize,
+      createdAt: new Date().toISOString(),
+    };
+    saveLocalErpDb(db, 'attachment-upload', false);
+    return ok({ id, fileName: body.fileName, fileSize });
+  },
+
+  getAttachment: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    const att = db.attachments[id];
+    if (!att) {
+      return Promise.reject(new ErpApiError('Lampiran tidak ditemukan di penyimpanan lokal.', 404));
+    }
+    return ok({ id: att.id, fileName: att.fileName, mimeType: att.mimeType, dataBase64: att.dataBase64 });
+  },
 
   // Mortuary
-  getMortuary: (token: string) => req<{ records: MortuaryRecord[] }>('/api/erp/mortuary', {}, token),
-  createMortuary: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; registrationId: string; isComplete?: boolean; missingFields?: string[] }>(
-      '/api/erp/mortuary',
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
-  updateMortuary: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean; isComplete?: boolean; missingFields?: string[] }>(
-      `/api/erp/mortuary/${id}`,
-      { method: 'PATCH', body: JSON.stringify(body) },
-      token,
-    ),
-  deleteMortuary: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/mortuary/${id}`, { method: 'DELETE' }, token),
-  getMortuaryApdChecklists: (token: string) =>
-    req<{ records: MortuaryApdChecklistRecord[] }>('/api/erp/mortuary/apd-checklists', {}, token),
-  createMortuaryApdChecklist: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; checklistCode: string; score: number; status: string }>(
-      '/api/erp/mortuary/apd-checklists',
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
-  updateMortuaryApdChecklist: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(
-      `/api/erp/mortuary/apd-checklists/${id}`,
-      { method: 'PATCH', body: JSON.stringify(body) },
-      token,
-    ),
-  deleteMortuaryApdChecklist: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/mortuary/apd-checklists/${id}`, { method: 'DELETE' }, token),
+  getMortuary: (_token: string) => ok({ records: loadLocalErpDb().mortuary }),
+
+  createMortuary: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('mrt');
+    const registrationId = `MRT-${new Date().getFullYear()}-${String(db.mortuary.length + 1).padStart(3, '0')}`;
+    const rec: MortuaryRecord = {
+      id,
+      registrationId,
+      recordDate: String(body.recordDate || getLocalIsoDate()),
+      recordTime: String(body.recordTime || new Date().toTimeString().slice(0, 5)),
+      referenceNumber: String(body.referenceNumber || registrationId),
+      unit: String(body.unit || 'Kamar Jenazah MHKN'),
+      status: (body.status as MortuaryRecord['status']) || 'Dalam Penanganan',
+      responsibleStaff: String(body.responsibleStaff || actor?.name || 'Petugas Mortuary'),
+      notes: String(body.notes || ''),
+      attachmentId: (body.attachmentId as string | null) ?? null,
+      attachmentName: (body.attachmentName as string | null) ?? null,
+      completionStatus: (body.completionStatus as MortuaryRecord['completionStatus']) || 'Belum Selesai',
+      details: body.details as MortuaryRecord['details'],
+      createdAt: new Date().toISOString(),
+    };
+    db.mortuary.unshift(rec);
+    saveLocalErpDb(db, 'mortuary-create');
+    return ok({ id, registrationId, isComplete: rec.completionStatus === 'Selesai', missingFields: [] });
+  },
+
+  updateMortuary: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.mortuary.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.mortuary[idx] = { ...db.mortuary[idx], ...body } as MortuaryRecord;
+      saveLocalErpDb(db, 'mortuary-update');
+    }
+    return ok({ updated: true, isComplete: true, missingFields: [] });
+  },
+
+  deleteMortuary: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.mortuary = db.mortuary.filter((r) => r.id !== id);
+    saveLocalErpDb(db, 'mortuary-delete');
+    return ok({ deleted: true });
+  },
+
+  getMortuaryApdChecklists: (_token: string) => ok({ records: loadLocalErpDb().mortuaryApdChecklists }),
+
+  createMortuaryApdChecklist: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('mapd');
+    const checklistCode = `APD-${String(db.mortuaryApdChecklists.length + 1).padStart(3, '0')}`;
+    const items = (Array.isArray(body.items) ? body.items : []) as MortuaryApdItem[];
+    const checked = items.filter((i) => i.checked).length;
+    const score = items.length > 0 ? Math.round((checked / items.length) * 100) : 100;
+    const status: MortuaryApdChecklistRecord['status'] =
+      score >= 90 ? 'Lengkap' : score >= 60 ? 'Perlu Penggantian' : 'Tidak Lengkap';
+    db.mortuaryApdChecklists.unshift({
+      id,
+      checklistCode,
+      checkDate: String(body.checkDate || getLocalIsoDate()),
+      shift: (body.shift as 'Pagi' | 'Siang' | 'Malam') || 'Pagi',
+      inspector: String(body.inspector || actor?.name || 'Petugas GA'),
+      officerName: String(body.officerName || actor?.name || 'Petugas Mortuary'),
+      items,
+      score,
+      status,
+      notes: String(body.notes || ''),
+      createdAt: new Date().toISOString(),
+    });
+    saveLocalErpDb(db, 'mortuary-apd-create');
+    return ok({ id, checklistCode, score, status });
+  },
+
+  updateMortuaryApdChecklist: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.mortuaryApdChecklists.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.mortuaryApdChecklists[idx] = { ...db.mortuaryApdChecklists[idx], ...body } as MortuaryApdChecklistRecord;
+      saveLocalErpDb(db, 'mortuary-apd-update');
+    }
+    return ok({ updated: true });
+  },
+
+  deleteMortuaryApdChecklist: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.mortuaryApdChecklists = db.mortuaryApdChecklists.filter((r) => r.id !== id);
+    saveLocalErpDb(db, 'mortuary-apd-delete');
+    return ok({ deleted: true });
+  },
 
   // Assets
-  getAssets: (token: string) =>
-    req<{ assets: AssetRecord[]; transfers: AssetTransferRecord[]; maintenance: AssetMaintenanceRecord[] }>('/api/erp/assets', {}, token),
-  createAsset: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; assetCode: string; qrCode: string }>('/api/erp/assets', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateAsset: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/assets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
-  transferAsset: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ id: string }>(`/api/erp/assets/${id}/transfer`, { method: 'POST', body: JSON.stringify(body) }, token),
-  addAssetMaintenance: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ id: string }>(`/api/erp/assets/${id}/maintenance`, { method: 'POST', body: JSON.stringify(body) }, token),
+  getAssets: (_token: string) => {
+    const db = loadLocalErpDb();
+    return ok({ assets: db.assets, transfers: db.assetTransfers, maintenance: db.assetMaintenance });
+  },
 
-  // Cards
-  getParkingCards: (token: string) =>
-    req<{ cards: ParkingCardRecord[]; history: CardHistoryRecord[] }>('/api/erp/parking-cards', {}, token),
-  createParkingCard: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; cardNumber: string }>('/api/erp/parking-cards', { method: 'POST', body: JSON.stringify(body) }, token),
-  actionParkingCard: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/parking-cards/${id}/action`, { method: 'POST', body: JSON.stringify(body) }, token),
+  createAsset: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('ast');
+    const assetCode = String(body.assetCode || `AST-GA-${String(db.assets.length + 1).padStart(3, '0')}`);
+    const qrCode = `QR-${assetCode}`;
+    const cat = db.assetCategories.find((c) => c.id === body.categoryId);
+    const loc = db.locations.find((l) => l.id === body.locationId);
+    const dept = db.departments.find((d) => d.id === body.departmentId);
+    const rec: AssetRecord = {
+      id,
+      assetCode,
+      name: String(body.name || 'Aset Non Medis'),
+      categoryId: String(body.categoryId || cat?.id || ''),
+      categoryName: String(body.categoryName || cat?.name || 'Umum'),
+      description: String(body.description || ''),
+      locationId: String(body.locationId || loc?.id || ''),
+      locationName: String(body.locationName || loc?.name || 'Gedung Utama'),
+      departmentId: String(body.departmentId || dept?.id || ''),
+      departmentName: String(body.departmentName || dept?.name || 'General Affairs'),
+      purchaseDate: String(body.purchaseDate || getLocalIsoDate()),
+      purchaseValue: Number(body.purchaseValue) || 0,
+      condition: (body.condition as AssetRecord['condition']) || 'Baik',
+      responsiblePerson: String(body.responsiblePerson || actor?.name || 'Admin GA'),
+      status: (body.status as AssetRecord['status']) || 'Aktif',
+      photoUrl: String(body.photoUrl || ''),
+      qrCode,
+      notes: String(body.notes || ''),
+      createdAt: new Date().toISOString(),
+    };
+    db.assets.unshift(rec);
+    saveLocalErpDb(db, 'asset-create');
+    return ok({ id, assetCode, qrCode });
+  },
 
-  getAccessCards: (token: string) =>
-    req<{ cards: AccessCardRecord[]; history: CardHistoryRecord[] }>('/api/erp/access-cards', {}, token),
-  createAccessCard: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; cardNumber: string }>('/api/erp/access-cards', { method: 'POST', body: JSON.stringify(body) }, token),
-  actionAccessCard: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/access-cards/${id}/action`, { method: 'POST', body: JSON.stringify(body) }, token),
+  updateAsset: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.assets.findIndex((a) => a.id === id);
+    if (idx >= 0) {
+      db.assets[idx] = { ...db.assets[idx], ...body } as AssetRecord;
+      saveLocalErpDb(db, 'asset-update');
+    }
+    return ok({ updated: true });
+  },
+
+  transferAsset: (token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const asset = db.assets.find((a) => a.id === id);
+    const trId = uid('atr');
+    if (asset) {
+      const toLoc = db.locations.find((l) => l.id === body.toLocationId)?.name || String(body.toLocation || asset.locationName);
+      const toDept = db.departments.find((d) => d.id === body.toDepartmentId)?.name || String(body.toDepartment || asset.departmentName);
+      const tr: AssetTransferRecord = {
+        id: trId,
+        assetId: asset.id,
+        assetCode: asset.assetCode,
+        assetName: asset.name,
+        fromLocation: asset.locationName,
+        toLocation: toLoc,
+        fromDepartment: asset.departmentName,
+        toDepartment: toDept,
+        transferDate: String(body.transferDate || getLocalIsoDate()),
+        transferredBy: String(body.transferredBy || actor?.name || 'Admin GA'),
+        notes: String(body.notes || ''),
+      };
+      db.assetTransfers.unshift(tr);
+      asset.locationName = toLoc;
+      asset.departmentName = toDept;
+      saveLocalErpDb(db, 'asset-transfer');
+    }
+    return ok({ id: trId });
+  },
+
+  addAssetMaintenance: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const asset = db.assets.find((a) => a.id === id);
+    const mId = uid('amnt');
+    if (asset) {
+      const rec: AssetMaintenanceRecord = {
+        id: mId,
+        assetId: asset.id,
+        assetCode: asset.assetCode,
+        assetName: asset.name,
+        maintenanceDate: String(body.maintenanceDate || getLocalIsoDate()),
+        maintenanceType: String(body.maintenanceType || 'Perawatan Berkala'),
+        vendor: String(body.vendor || 'Teknisi Internal'),
+        cost: Number(body.cost) || 0,
+        status: (body.status as AssetMaintenanceRecord['status']) || 'Selesai',
+        notes: String(body.notes || ''),
+      };
+      db.assetMaintenance.unshift(rec);
+      saveLocalErpDb(db, 'asset-maintenance');
+    }
+    return ok({ id: mId });
+  },
+
+  // Parking & Access Cards
+  getParkingCards: (_token: string) => {
+    const db = loadLocalErpDb();
+    return ok({ cards: db.parkingCards, history: db.cardHistory.filter((h) => h.cardKind === 'parking') });
+  },
+
+  createParkingCard: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('pc');
+    const cardNumber = String(body.cardNumber || `PRK-${String(db.parkingCards.length + 1).padStart(3, '0')}`);
+    const dept = db.departments.find((d) => d.id === body.departmentId);
+    const rec: ParkingCardRecord = {
+      id,
+      cardNumber,
+      holderName: String(body.holderName || ''),
+      employeeId: String(body.employeeId || ''),
+      departmentId: String(body.departmentId || dept?.id || ''),
+      departmentName: String(body.departmentName || dept?.name || 'General Affairs'),
+      vehiclePlate: String(body.vehiclePlate || ''),
+      cardType: String(body.cardType || 'Kartu Parkir Karyawan'),
+      registrationDate: String(body.registrationDate || getLocalIsoDate()),
+      activationDate: String(body.activationDate || getLocalIsoDate()),
+      expirationDate: String(body.expirationDate || '2026-12-31'),
+      status: (body.status as ParkingCardRecord['status']) || 'Active',
+      responsibleStaff: String(body.responsibleStaff || actor?.name || 'Admin GA'),
+      notes: String(body.notes || ''),
+    };
+    db.parkingCards.unshift(rec);
+    saveLocalErpDb(db, 'parking-card-create');
+    return ok({ id, cardNumber });
+  },
+
+  actionParkingCard: (token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const card = db.parkingCards.find((c) => c.id === id);
+    if (card) {
+      if (body.status) card.status = body.status as ParkingCardRecord['status'];
+      db.cardHistory.unshift({
+        id: uid('ch'),
+        cardKind: 'parking',
+        cardId: id,
+        action: String(body.action || body.status || 'Update'),
+        actor: actor?.name || 'Admin GA',
+        notes: String(body.notes || ''),
+        createdAt: new Date().toISOString(),
+      });
+      saveLocalErpDb(db, 'parking-card-action');
+    }
+    return ok({ updated: true });
+  },
+
+  getAccessCards: (_token: string) => {
+    const db = loadLocalErpDb();
+    return ok({ cards: db.accessCards, history: db.cardHistory.filter((h) => h.cardKind === 'access') });
+  },
+
+  createAccessCard: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('ac');
+    const cardNumber = String(body.cardNumber || `ACS-${String(db.accessCards.length + 1).padStart(3, '0')}`);
+    const dept = db.departments.find((d) => d.id === body.departmentId);
+    const rec: AccessCardRecord = {
+      id,
+      cardNumber,
+      holderName: String(body.holderName || ''),
+      employeeId: String(body.employeeId || ''),
+      departmentId: String(body.departmentId || dept?.id || ''),
+      departmentName: String(body.departmentName || dept?.name || 'General Affairs'),
+      accessLevel: String(body.accessLevel || 'Akses Gedung Utama'),
+      accessLocation: String(body.accessLocation || 'Gedung Utama MHKN'),
+      registrationDate: String(body.registrationDate || getLocalIsoDate()),
+      activationDate: String(body.activationDate || getLocalIsoDate()),
+      expirationDate: String(body.expirationDate || '2026-12-31'),
+      status: (body.status as AccessCardRecord['status']) || 'Active',
+      responsibleStaff: String(body.responsibleStaff || actor?.name || 'Admin GA'),
+      notes: String(body.notes || ''),
+    };
+    db.accessCards.unshift(rec);
+    saveLocalErpDb(db, 'access-card-create');
+    return ok({ id, cardNumber });
+  },
+
+  actionAccessCard: (token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const card = db.accessCards.find((c) => c.id === id);
+    if (card) {
+      if (body.status) card.status = body.status as AccessCardRecord['status'];
+      db.cardHistory.unshift({
+        id: uid('ch'),
+        cardKind: 'access',
+        cardId: id,
+        action: String(body.action || body.status || 'Update'),
+        actor: actor?.name || 'Admin GA',
+        notes: String(body.notes || ''),
+        createdAt: new Date().toISOString(),
+      });
+      saveLocalErpDb(db, 'access-card-action');
+    }
+    return ok({ updated: true });
+  },
 
   // Fleet
-  getFleet: (token: string) =>
-    req<{ vehicles: VehicleRecord[]; usage: VehicleUsageRecord[] }>('/api/erp/fleet', {}, token),
-  updateVehicle: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/fleet/vehicles/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
-  createVehicleUsage: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; usageCode: string; distance: number }>('/api/erp/fleet/usage', { method: 'POST', body: JSON.stringify(body) }, token),
-  approveVehicleUsage: (token: string, id: string, approvalStatus: string) =>
-    req<{ updated: boolean }>(`/api/erp/fleet/usage/${id}`, { method: 'PATCH', body: JSON.stringify({ approvalStatus }) }, token),
+  getFleet: (_token: string) => {
+    const db = loadLocalErpDb();
+    return ok({ vehicles: db.vehicles, usage: db.vehicleUsage });
+  },
+
+  updateVehicle: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.vehicles.findIndex((v) => v.id === id);
+    if (idx >= 0) {
+      db.vehicles[idx] = { ...db.vehicles[idx], ...body } as VehicleRecord;
+      saveLocalErpDb(db, 'vehicle-update');
+    }
+    return ok({ updated: true });
+  },
+
+  createVehicleUsage: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('vu');
+    const usageCode = `USG-${String(db.vehicleUsage.length + 1).padStart(3, '0')}`;
+    const veh = db.vehicles.find((v) => v.id === body.vehicleId) ?? db.vehicles[0];
+    const initialOdometer = Number(body.initialOdometer) || veh?.currentOdometer || 0;
+    const finalOdometer = Number(body.finalOdometer) || initialOdometer;
+    const distance = calculateDistance(initialOdometer, finalOdometer);
+    const dept = db.departments.find((d) => d.id === body.departmentId);
+    db.vehicleUsage.unshift({
+      id,
+      usageCode,
+      vehicleId: veh?.id || '',
+      vehicleCode: veh?.vehicleCode || '',
+      vehicleName: veh?.name || '',
+      plateNumber: veh?.plateNumber || '',
+      driver: String(body.driver || veh?.driver || ''),
+      requester: String(body.requester || actor?.name || ''),
+      departmentId: String(body.departmentId || dept?.id || ''),
+      departmentName: String(body.departmentName || dept?.name || 'General Affairs'),
+      destination: String(body.destination || ''),
+      purpose: String(body.purpose || ''),
+      usageDate: String(body.usageDate || getLocalIsoDate()),
+      departureTime: String(body.departureTime || '08:00'),
+      returnTime: String(body.returnTime || '12:00'),
+      initialOdometer,
+      finalOdometer,
+      distance,
+      fuelLiters: Number(body.fuelLiters) || 0,
+      cost: Number(body.cost) || 0,
+      approvalStatus: 'Disetujui',
+      remarks: String(body.remarks || ''),
+    });
+    saveLocalErpDb(db, 'vehicle-usage-create');
+    return ok({ id, usageCode, distance });
+  },
+
+  approveVehicleUsage: (_token: string, id: string, approvalStatus: string) => {
+    const db = loadLocalErpDb();
+    const idx = db.vehicleUsage.findIndex((u) => u.id === id);
+    if (idx >= 0) {
+      db.vehicleUsage[idx].approvalStatus = approvalStatus as VehicleUsageRecord['approvalStatus'];
+      saveLocalErpDb(db, 'vehicle-usage-approve');
+    }
+    return ok({ updated: true });
+  },
 
   // Maintenance & Tax
-  getVehicleMaintenance: (token: string) =>
-    req<{ records: VehicleMaintenanceRecord[] }>('/api/erp/vehicle-maintenance', {}, token),
-  createVehicleMaintenance: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; maintenanceCode: string }>('/api/erp/vehicle-maintenance', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateVehicleMaintenance: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/vehicle-maintenance/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
-  deleteVehicleMaintenance: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/vehicle-maintenance/${id}`, { method: 'DELETE' }, token),
+  getVehicleMaintenance: (_token: string) => ok({ records: loadLocalErpDb().vehicleMaintenance }),
 
-  // Vehicle Wash Schedules
-  getVehicleWash: (token: string) =>
-    req<{ records: VehicleWashScheduleRecord[] }>('/api/erp/vehicle-wash', {}, token),
-  createVehicleWash: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; washCode: string }>('/api/erp/vehicle-wash', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateVehicleWash: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/vehicle-wash/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
-  deleteVehicleWash: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/vehicle-wash/${id}`, { method: 'DELETE' }, token),
+  createVehicleMaintenance: (_token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const id = uid('vm');
+    const maintenanceCode = `SRV-${new Date().getFullYear()}-${String(db.vehicleMaintenance.length + 1).padStart(3, '0')}`;
+    const veh = db.vehicles.find((v) => v.id === body.vehicleId);
+    db.vehicleMaintenance.unshift({
+      id,
+      maintenanceCode,
+      vehicleId: String(body.vehicleId || veh?.id || ''),
+      vehicleCode: veh?.vehicleCode || '',
+      vehicleName: veh?.name || String(body.vehicleName || ''),
+      plateNumber: veh?.plateNumber || String(body.plateNumber || ''),
+      serviceType: String(body.serviceType || 'Servis Berkala'),
+      serviceDate: String(body.serviceDate || getLocalIsoDate()),
+      odometer: Number(body.odometer) || 0,
+      workshop: String(body.workshop || ''),
+      serviceCost: Number(body.serviceCost) || 0,
+      nextServiceDate: String(body.nextServiceDate || getLocalIsoDate()),
+      nextServiceOdometer: Number(body.nextServiceOdometer) || 0,
+      status: (body.status as VehicleMaintenanceRecord['status']) || 'Planned',
+      invoiceRef: String(body.invoiceRef || ''),
+      notes: String(body.notes || ''),
+    });
+    saveLocalErpDb(db, 'vehicle-maintenance-create');
+    return ok({ id, maintenanceCode });
+  },
 
-  // Vehicle Card Usage (RFID & Elektronik)
-  getVehicleCardUsage: (token: string, cardType?: 'RFID' | 'Elektronik') =>
-    req<{ records: VehicleCardUsageRecord[] }>(
-      cardType ? `/api/erp/vehicle-card-usage?cardType=${encodeURIComponent(cardType)}` : '/api/erp/vehicle-card-usage',
-      {},
-      token,
-    ),
-  createVehicleCardUsage: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; recordCode: string }>('/api/erp/vehicle-card-usage', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateVehicleCardUsage: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/vehicle-card-usage/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
-  deleteVehicleCardUsage: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/vehicle-card-usage/${id}`, { method: 'DELETE' }, token),
+  updateVehicleMaintenance: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.vehicleMaintenance.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.vehicleMaintenance[idx] = { ...db.vehicleMaintenance[idx], ...body } as VehicleMaintenanceRecord;
+      saveLocalErpDb(db, 'vehicle-maintenance-update');
+    }
+    return ok({ updated: true });
+  },
 
-  getVehicleTax: (token: string) => req<{ records: VehicleTaxRecord[] }>('/api/erp/vehicle-tax', {}, token),
-  createVehicleTax: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; taxCode: string }>('/api/erp/vehicle-tax', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateVehicleTax: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/vehicle-tax/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
+  deleteVehicleMaintenance: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.vehicleMaintenance = db.vehicleMaintenance.filter((r) => r.id !== id);
+    saveLocalErpDb(db, 'vehicle-maintenance-delete');
+    return ok({ deleted: true });
+  },
+
+  // Vehicle Wash
+  getVehicleWash: (_token: string) => ok({ records: loadLocalErpDb().vehicleWash }),
+
+  createVehicleWash: (_token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const id = uid('vw');
+    const washCode = `WSH-${String(db.vehicleWash.length + 1).padStart(3, '0')}`;
+    const veh = db.vehicles.find((v) => v.id === body.vehicleId);
+    db.vehicleWash.unshift({
+      id,
+      washCode,
+      vehicleId: String(body.vehicleId || veh?.id || ''),
+      vehicleCode: veh?.vehicleCode || '',
+      vehicleName: veh?.name || '',
+      plateNumber: veh?.plateNumber || String(body.plateNumber || ''),
+      washDate: String(body.washDate || getLocalIsoDate()),
+      washType: String(body.washType || 'Cuci Eksterior & Interior'),
+      location: String(body.location || 'Area Parkir MHKN'),
+      pic: String(body.pic || 'Driver GA'),
+      status: (body.status as VehicleWashScheduleRecord['status']) || 'Terjadwal',
+      notes: String(body.notes || ''),
+    });
+    saveLocalErpDb(db, 'vehicle-wash-create');
+    return ok({ id, washCode });
+  },
+
+  updateVehicleWash: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.vehicleWash.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.vehicleWash[idx] = { ...db.vehicleWash[idx], ...body } as VehicleWashScheduleRecord;
+      saveLocalErpDb(db, 'vehicle-wash-update');
+    }
+    return ok({ updated: true });
+  },
+
+  deleteVehicleWash: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.vehicleWash = db.vehicleWash.filter((r) => r.id !== id);
+    saveLocalErpDb(db, 'vehicle-wash-delete');
+    return ok({ deleted: true });
+  },
+
+  // Vehicle Card Usage
+  getVehicleCardUsage: (_token: string, cardType?: 'RFID' | 'Elektronik') => {
+    const db = loadLocalErpDb();
+    const records = cardType ? db.vehicleCardUsage.filter((r) => r.cardType === cardType) : db.vehicleCardUsage;
+    return ok({ records });
+  },
+
+  createVehicleCardUsage: (_token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const id = uid('vcu');
+    const recordCode = `CRD-${String(db.vehicleCardUsage.length + 1).padStart(3, '0')}`;
+    const veh = db.vehicles.find((v) => v.id === body.vehicleId);
+    db.vehicleCardUsage.unshift({
+      id,
+      recordCode,
+      cardType: (body.cardType as 'RFID' | 'Elektronik') || 'RFID',
+      cardNumber: String(body.cardNumber || ''),
+      vehicleId: String(body.vehicleId || veh?.id || ''),
+      vehicleCode: veh?.vehicleCode || '',
+      vehicleName: veh?.name || '',
+      plateNumber: veh?.plateNumber || '',
+      driver: String(body.driver || ''),
+      usageDate: String(body.usageDate || getLocalIsoDate()),
+      location: String(body.location || ''),
+      purpose: String(body.purpose || ''),
+      fuelLiters: Number(body.fuelLiters) || 0,
+      amount: Number(body.amount) || 0,
+      balanceAfter: Number(body.balanceAfter) || 0,
+      status: (body.status as VehicleCardUsageRecord['status']) || 'Selesai',
+      notes: String(body.notes || ''),
+    });
+    saveLocalErpDb(db, 'vehicle-card-usage-create');
+    return ok({ id, recordCode });
+  },
+
+  updateVehicleCardUsage: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.vehicleCardUsage.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.vehicleCardUsage[idx] = { ...db.vehicleCardUsage[idx], ...body } as VehicleCardUsageRecord;
+      saveLocalErpDb(db, 'vehicle-card-usage-update');
+    }
+    return ok({ updated: true });
+  },
+
+  deleteVehicleCardUsage: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.vehicleCardUsage = db.vehicleCardUsage.filter((r) => r.id !== id);
+    saveLocalErpDb(db, 'vehicle-card-usage-delete');
+    return ok({ deleted: true });
+  },
+
+  // Vehicle Tax
+  getVehicleTax: (_token: string) => ok({ records: loadLocalErpDb().vehicleTax }),
+
+  createVehicleTax: (_token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const id = uid('vt');
+    const taxCode = `TAX-${new Date().getFullYear()}-${String(db.vehicleTax.length + 1).padStart(3, '0')}`;
+    const veh = db.vehicles.find((v) => v.id === body.vehicleId);
+    db.vehicleTax.unshift({
+      id,
+      taxCode,
+      vehicleId: String(body.vehicleId || veh?.id || ''),
+      vehicleCode: veh?.vehicleCode || '',
+      vehicleName: veh?.name || '',
+      plateNumber: veh?.plateNumber || String(body.plateNumber || ''),
+      taxType: String(body.taxType || 'Pajak Tahunan STNK'),
+      dueDate: String(body.dueDate || getLocalIsoDate()),
+      amount: Number(body.amount) || 0,
+      paymentStatus: (body.paymentStatus as VehicleTaxRecord['paymentStatus']) || 'Belum Bayar',
+      paymentDate: (body.paymentDate as string | null) ?? null,
+      paymentEvidence: String(body.paymentEvidence || ''),
+      pic: String(body.pic || 'Admin GA'),
+      notes: String(body.notes || ''),
+    });
+    saveLocalErpDb(db, 'vehicle-tax-create');
+    return ok({ id, taxCode });
+  },
+
+  updateVehicleTax: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.vehicleTax.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.vehicleTax[idx] = { ...db.vehicleTax[idx], ...body } as VehicleTaxRecord;
+      saveLocalErpDb(db, 'vehicle-tax-update');
+    }
+    return ok({ updated: true });
+  },
 
   // Parking Revenue
-  getParkingRevenue: (token: string) =>
-    req<{ transactions: ParkingTransactionRecord[] }>('/api/erp/parking-revenue', {}, token),
-  createParkingTransaction: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; txCode: string; netRevenue: number }>('/api/erp/parking-revenue', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateParkingTransaction: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/parking-revenue/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
+  getParkingRevenue: (_token: string) => ok({ transactions: loadLocalErpDb().parkingTransactions }),
+
+  createParkingTransaction: (_token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const id = uid('pt');
+    const txCode = `PTX-${String(db.parkingTransactions.length + 1).padStart(3, '0')}`;
+    const grossRevenue = Number(body.grossRevenue) || 0;
+    const discount = Number(body.discount) || 0;
+    const refund = Number(body.refund) || 0;
+    const netRevenue = calculateNetRevenue(grossRevenue, discount, refund);
+    db.parkingTransactions.unshift({
+      id,
+      txCode,
+      txDate: String(body.txDate || getLocalIsoDate()),
+      shift: (body.shift as 'Pagi' | 'Siang' | 'Malam') || 'Pagi',
+      cashier: String(body.cashier || 'Kasir Parkir'),
+      parkingType: String(body.parkingType || 'Mobil Umum & Pasien'),
+      transactionCount: Number(body.transactionCount) || 0,
+      grossRevenue,
+      discount,
+      refund,
+      netRevenue,
+      cashPayment: Number(body.cashPayment) || 0,
+      nonCashPayment: Number(body.nonCashPayment) || netRevenue,
+      settlementStatus: (body.settlementStatus as ParkingTransactionRecord['settlementStatus']) || 'Settled',
+      notes: String(body.notes || ''),
+    });
+    saveLocalErpDb(db, 'parking-tx-create');
+    return ok({ id, txCode, netRevenue });
+  },
+
+  updateParkingTransaction: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.parkingTransactions.findIndex((t) => t.id === id);
+    if (idx >= 0) {
+      db.parkingTransactions[idx] = { ...db.parkingTransactions[idx], ...body } as ParkingTransactionRecord;
+      saveLocalErpDb(db, 'parking-tx-update');
+    }
+    return ok({ updated: true });
+  },
 
   // Audits
-  getAudits: (token: string) => req<{ audits: AuditRecord[] }>('/api/erp/audits', {}, token),
-  createAudit: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; auditCode: string }>('/api/erp/audits', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateAudit: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/audits/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
+  getAudits: (_token: string) => ok({ audits: loadLocalErpDb().audits }),
+
+  createAudit: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('aud');
+    const auditCode = `AUD-${String(db.audits.length + 1).padStart(3, '0')}`;
+    db.audits.unshift({
+      id,
+      auditCode,
+      auditType: (body.auditType as AuditRecord['auditType']) || 'Parking Audit',
+      auditDate: String(body.auditDate || getLocalIsoDate()),
+      auditor: String(body.auditor || actor?.name || 'Admin GA'),
+      location: String(body.location || 'Gedung Utama MHKN'),
+      shift: String(body.shift || 'Pagi'),
+      correctiveAction: String(body.correctiveAction || ''),
+      pic: String(body.pic || 'Koordinator GA'),
+      dueDate: String(body.dueDate || getLocalIsoDate()),
+      status: (body.status as AuditRecord['status']) || 'Open',
+      closingDate: null,
+      evidenceRef: String(body.evidenceRef || ''),
+      checklists: Array.isArray(body.checklists) ? (body.checklists as AuditRecord['checklists']) : [],
+      findings: Array.isArray(body.findings) ? (body.findings as AuditRecord['findings']) : [],
+    });
+    saveLocalErpDb(db, 'audit-create');
+    return ok({ id, auditCode });
+  },
+
+  updateAudit: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.audits.findIndex((a) => a.id === id);
+    if (idx >= 0) {
+      db.audits[idx] = { ...db.audits[idx], ...body } as AuditRecord;
+      saveLocalErpDb(db, 'audit-update');
+    }
+    return ok({ updated: true });
+  },
 
   // SLA & Inspections
-  getSla: (token: string) => req<{ records: SlaRecord[] }>('/api/erp/sla', {}, token),
-  createSla: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; slaCode: string; status: string }>('/api/erp/sla', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateSla: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean; status: string }>(`/api/erp/sla/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
+  getSla: (_token: string) => ok({ records: loadLocalErpDb().slas }),
 
-  getInspections: (token: string) => req<{ records: InspectionRecord[] }>('/api/erp/inspections', {}, token),
-  createInspection: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; inspectionCode: string; score: number }>('/api/erp/inspections', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateInspection: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/inspections/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
+  createSla: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const rec = createSlaRecordLocal(db, body, actor);
+    saveLocalErpDb(db, 'sla-create');
+    return ok({ id: rec.id, slaCode: rec.slaCode, status: rec.status });
+  },
+
+  updateSla: (token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const idx = db.slas.findIndex((s) => s.id === id);
+    let status = 'Menunggu';
+    if (idx >= 0) {
+      const merged = { ...db.slas[idx], ...body } as SlaRecord;
+      merged.status = deriveSlaStatus(merged.requestDate, merged.targetDate, merged.actualDate);
+      db.slas[idx] = merged;
+      status = merged.status;
+      appendActivityLog(db, actor, 'sla', 'UPDATE', 'sla', id, `Update SLA ${merged.slaCode} → ${status}`);
+      saveLocalErpDb(db, 'sla-update');
+    }
+    return ok({ updated: true, status });
+  },
+
+  getInspections: (_token: string) => ok({ records: loadLocalErpDb().inspections }),
+
+  createInspection: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('insp');
+    const inspType = (body.inspectionType as 'Daily' | 'Weekly' | 'Monthly') || 'Daily';
+    const inspectionCode = `INSP-${inspType[0]}-${String(db.inspections.length + 1).padStart(3, '0')}`;
+    const checklist = (Array.isArray(body.checklist) ? body.checklist : []) as InspectionCheckItem[];
+    const passed = checklist.filter((c) => c.passed).length;
+    const score = checklist.length > 0 ? Math.round((passed / checklist.length) * 100) : 100;
+    db.inspections.unshift({
+      id,
+      inspectionCode,
+      inspectionType: inspType,
+      inspectionDate: String(body.inspectionDate || getLocalIsoDate()),
+      inspector: String(body.inspector || actor?.name || 'Petugas GA'),
+      location: String(body.location || 'Gedung Utama MHKN'),
+      checklist,
+      findings: String(body.findings || ''),
+      evidenceRef: String(body.evidenceRef || ''),
+      correctiveAction: String(body.correctiveAction || ''),
+      pic: String(body.pic || actor?.name || 'Petugas GA'),
+      dueDate: String(body.dueDate || getLocalIsoDate()),
+      status: (body.status as InspectionRecord['status']) || (score === 100 ? 'Closed' : 'Open'),
+      score,
+    });
+    appendActivityLog(db, actor, 'inspections', 'CREATE', 'inspection', id, `Tambah inspeksi ${inspType} ${inspectionCode} (Skor ${score}%)`);
+    saveLocalErpDb(db, 'inspection-create');
+    return ok({ id, inspectionCode, score });
+  },
+
+  updateInspection: (token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const idx = db.inspections.findIndex((i) => i.id === id);
+    if (idx >= 0) {
+      db.inspections[idx] = { ...db.inspections[idx], ...body } as InspectionRecord;
+      appendActivityLog(db, actor, 'inspections', 'UPDATE', 'inspection', id, `Update inspeksi ${db.inspections[idx].inspectionCode}`);
+      saveLocalErpDb(db, 'inspection-update');
+    }
+    return ok({ updated: true });
+  },
 
   // Reports
-  getReportHistory: (token: string) => req<{ history: ReportHistoryRecord[] }>('/api/erp/reports/history', {}, token),
-  generateReport: (token: string, body: Record<string, unknown>) =>
-    req<GeneratedReportPayload>('/api/erp/reports/generate', { method: 'POST', body: JSON.stringify(body) }, token),
+  getReportHistory: (_token: string) => ok({ history: loadLocalErpDb().reportHistory }),
+
+  generateReport: (token: string, body: Record<string, unknown>): Promise<GeneratedReportPayload> => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const category = (body.category as ReportCategory) || 'SLA';
+    const periodType = (body.periodType as GeneratedReportPayload['periodType']) || 'Monthly';
+    const dateFrom = String(body.dateFrom || getLocalIsoDate());
+    const dateTo = String(body.dateTo || getLocalIsoDate());
+    const reportCode = `RPT-${Date.now().toString().slice(-6)}`;
+
+    let columns = ['Kode', 'Tanggal', 'Unit / Area', 'Deskripsi', 'Status'];
+    let rows: Array<Record<string, string | number>> = [];
+
+    if (category === 'SLA') {
+      columns = ['Kode SLA', 'Bagian', 'Tanggal Target', 'Aktual', 'PIC', 'Status'];
+      rows = db.slas.map((s) => ({
+        'Kode SLA': s.slaCode,
+        Bagian: s.category,
+        'Tanggal Target': s.targetDate,
+        Aktual: s.actualDate || '-',
+        PIC: s.responsiblePerson,
+        Status: s.status,
+      }));
+    } else if (category === 'Daily Inspection' || category === 'Weekly Inspection') {
+      const targetType = category === 'Daily Inspection' ? 'Daily' : 'Weekly';
+      columns = ['Kode', 'Tanggal', 'Lokasi', 'Inspektor', 'Skor (%)', 'Status'];
+      rows = db.inspections
+        .filter((i) => i.inspectionType === targetType)
+        .map((i) => ({
+          Kode: i.inspectionCode,
+          Tanggal: i.inspectionDate,
+          Lokasi: i.location,
+          Inspektor: i.inspector,
+          'Skor (%)': i.score,
+          Status: i.status,
+        }));
+    } else if (category === 'Asset') {
+      columns = ['Kode Aset', 'Nama Aset', 'Lokasi', 'Departemen', 'Kondisi', 'Status'];
+      rows = db.assets.map((a) => ({
+        'Kode Aset': a.assetCode,
+        'Nama Aset': a.name,
+        Lokasi: a.locationName,
+        Departemen: a.departmentName,
+        Kondisi: a.condition,
+        Status: a.status,
+      }));
+    } else {
+      rows = db.divisionOps.map((d) => ({
+        Kode: d.recordCode,
+        Tanggal: d.recordDate,
+        'Unit / Area': `${d.division.toUpperCase()} · ${d.area}`,
+        Deskripsi: d.title,
+        Status: d.status,
+      }));
+    }
+
+    const payload: GeneratedReportPayload = {
+      reportCode,
+      category,
+      periodType,
+      dateFrom,
+      dateTo,
+      generatedAt: new Date().toISOString(),
+      generatedBy: actor?.name || 'Admin General Affair',
+      companyName: db.settings.companyName,
+      hospitalAddress: db.settings.hospitalAddress,
+      kpis: [
+        { label: 'Total Baris Data', value: String(rows.length) },
+        { label: 'Periode Laporan', value: periodType },
+      ],
+      chartSeries: [
+        { label: 'Total Data', value: rows.length },
+      ],
+      columns,
+      rows,
+      remarks: `Laporan ${category} dibuat secara lokal (Standalone Client-Side).`,
+      approval: {
+        preparedBy: actor?.name || 'Admin General Affair',
+        approverTitle: db.settings.approvalTitle,
+        approverName: db.settings.approverName,
+      },
+    };
+
+    db.reportHistory.unshift({
+      id: uid('rpt'),
+      reportCode,
+      category,
+      periodType,
+      dateFrom,
+      dateTo,
+      generatedBy: payload.generatedBy,
+      createdAt: payload.generatedAt,
+      summaryJson: JSON.stringify({ rowCount: rows.length }),
+    });
+    saveLocalErpDb(db, 'report-generate');
+    return ok(payload);
+  },
 
   // Master Data
-  getMasterData: (token: string) =>
-    req<{
-      departments: DepartmentRecord[];
-      locations: LocationRecord[];
-      assetCategories: AssetCategoryRecord[];
-      masterItems: MasterItemRecord[];
-    }>('/api/erp/master-data', {}, token),
-  createDepartment: (token: string, body: Record<string, unknown>) =>
-    req<DepartmentRecord>('/api/erp/master-data/departments', { method: 'POST', body: JSON.stringify(body) }, token),
-  deleteDepartment: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/master-data/departments/${id}`, { method: 'DELETE' }, token),
-  createLocation: (token: string, body: Record<string, unknown>) =>
-    req<LocationRecord>('/api/erp/master-data/locations', { method: 'POST', body: JSON.stringify(body) }, token),
-  createAssetCategory: (token: string, body: Record<string, unknown>) =>
-    req<AssetCategoryRecord>('/api/erp/master-data/asset-categories', { method: 'POST', body: JSON.stringify(body) }, token),
-  createMasterItem: (token: string, body: Record<string, unknown>) =>
-    req<MasterItemRecord>('/api/erp/master-data/items', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateMasterItem: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/master-data/items/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
-  deleteMasterItem: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/master-data/items/${id}`, { method: 'DELETE' }, token),
+  getMasterData: (_token: string) => {
+    const db = loadLocalErpDb();
+    return ok({
+      departments: db.departments,
+      locations: db.locations,
+      assetCategories: db.assetCategories,
+      masterItems: db.masterItems,
+    });
+  },
+
+  createDepartment: (_token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const rec: DepartmentRecord = {
+      id: uid('dept'),
+      code: String(body.code || 'NEW'),
+      name: String(body.name || 'Bagian Baru'),
+      headName: String(body.headName || '-'),
+    };
+    db.departments.push(rec);
+    saveLocalErpDb(db, 'department-create');
+    return ok(rec);
+  },
+
+  deleteDepartment: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.departments = db.departments.filter((d) => d.id !== id);
+    saveLocalErpDb(db, 'department-delete');
+    return ok({ deleted: true });
+  },
+
+  createLocation: (_token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const rec: LocationRecord = {
+      id: uid('loc'),
+      code: String(body.code || 'LOC'),
+      name: String(body.name || 'Lokasi Baru'),
+      floor: String(body.floor || 'Lantai 1'),
+      building: String(body.building || 'Gedung Utama MHKN'),
+    };
+    db.locations.push(rec);
+    saveLocalErpDb(db, 'location-create');
+    return ok(rec);
+  },
+
+  createAssetCategory: (_token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const rec: AssetCategoryRecord = {
+      id: uid('cat'),
+      code: String(body.code || 'CAT'),
+      name: String(body.name || 'Kategori Baru'),
+      description: String(body.description || ''),
+    };
+    db.assetCategories.push(rec);
+    saveLocalErpDb(db, 'asset-category-create');
+    return ok(rec);
+  },
+
+  createMasterItem: (_token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const rec: MasterItemRecord = {
+      id: uid('mi'),
+      categoryType: (body.categoryType as MasterItemRecord['categoryType']) || 'sla_category',
+      code: String(body.code || 'ITEM'),
+      name: String(body.name || 'Master Item'),
+      description: String(body.description || ''),
+      isActive: true,
+    };
+    db.masterItems.push(rec);
+    saveLocalErpDb(db, 'master-item-create');
+    return ok(rec);
+  },
+
+  updateMasterItem: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.masterItems.findIndex((i) => i.id === id);
+    if (idx >= 0) {
+      db.masterItems[idx] = { ...db.masterItems[idx], ...body } as MasterItemRecord;
+      saveLocalErpDb(db, 'master-item-update');
+    }
+    return ok({ updated: true });
+  },
+
+  deleteMasterItem: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.masterItems = db.masterItems.filter((i) => i.id !== id);
+    saveLocalErpDb(db, 'master-item-delete');
+    return ok({ deleted: true });
+  },
 
   // Users & RBAC
-  getUsersAndRoles: (token: string) =>
-    req<{ users: ErpUser[]; roles: ErpRole[] }>('/api/erp/users', {}, token),
-  createUser: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string }>('/api/erp/users', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateUser: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
-  rotateSuperAdminRecoveryKey: (token: string) =>
-    req<{ recoveryKey: string }>('/api/erp/users/super-admin-recovery-key', { method: 'POST' }, token),
-  getGoogleRequests: (token: string) =>
-    req<{ requests: GoogleAccountRequestRecord[] }>('/api/erp/users/google-requests', {}, token),
-  approveGoogleRequest: (token: string, id: string) =>
-    req<{ approved: boolean; otp: string; expiresAt: string; email: string; name: string }>(
-      `/api/erp/users/google-requests/${id}/approve`,
-      { method: 'POST' },
-      token,
-    ),
-  rejectGoogleRequest: (token: string, id: string) =>
-    req<{ rejected: boolean }>(`/api/erp/users/google-requests/${id}/reject`, { method: 'POST' }, token),
-  getRolePermissions: (token: string, roleId: string) =>
-    req<{ permissions: RolePermissionEntry[] }>(`/api/erp/roles/${roleId}/permissions`, {}, token),
-  saveRolePermissions: (token: string, roleId: string, permissions: RolePermissionEntry[]) =>
-    req<{ updated: boolean; permissions?: RolePermissionEntry[] }>(
-      `/api/erp/roles/${roleId}/permissions`,
-      { method: 'PUT', body: JSON.stringify({ permissions }) },
-      token,
-    ),
+  getUsersAndRoles: (_token: string) => {
+    const db = loadLocalErpDb();
+    return ok({ users: db.users, roles: db.roles });
+  },
+
+  createUser: (_token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const id = uid('usr');
+    const role = db.roles.find((r) => r.id === body.roleId || r.code === body.roleCode) ?? db.roles[2];
+    const dept = db.departments.find((d) => d.id === body.departmentId);
+    db.users.push({
+      id,
+      name: String(body.name || 'User Baru'),
+      email: String(body.email || 'user@mhkn.local'),
+      employeeId: String(body.employeeId || `GA-${Math.floor(100 + Math.random() * 900)}`),
+      roleId: role.id,
+      roleCode: role.code,
+      roleName: role.name,
+      departmentId: dept?.id ?? null,
+      departmentName: dept?.name ?? null,
+      divisionScope: String(body.divisionScope || dept?.name || 'Semua Bagian'),
+      subDivisionScope: String(body.subDivisionScope || 'Seluruh Sub-Bagian'),
+      status: 'Aktif',
+      createdAt: new Date().toISOString(),
+    });
+    saveLocalErpDb(db, 'user-create');
+    return ok({ id });
+  },
+
+  updateUser: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.users.findIndex((u) => u.id === id);
+    if (idx >= 0) {
+      db.users[idx] = { ...db.users[idx], ...body } as ErpUser;
+      saveLocalErpDb(db, 'user-update');
+    }
+    return ok({ updated: true });
+  },
+
+  rotateSuperAdminRecoveryKey: (_token: string) =>
+    ok({ recoveryKey: `MHKN-GA-${Math.random().toString(36).slice(2, 8).toUpperCase()}` }),
+
+  getGoogleRequests: (_token: string) => ok({ requests: loadLocalErpDb().googleRequests }),
+
+  approveGoogleRequest: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    const rec = db.googleRequests.find((r) => r.id === id);
+    if (rec) {
+      rec.adminStatus = 'Disetujui';
+      rec.reviewedAt = new Date().toISOString();
+      saveLocalErpDb(db, 'google-req-approve');
+    }
+    return ok({
+      approved: true,
+      otp: '666600',
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      email: rec?.email || '',
+      name: rec?.name || '',
+    });
+  },
+
+  rejectGoogleRequest: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    const rec = db.googleRequests.find((r) => r.id === id);
+    if (rec) {
+      rec.adminStatus = 'Ditolak';
+      rec.reviewedAt = new Date().toISOString();
+      saveLocalErpDb(db, 'google-req-reject');
+    }
+    return ok({ rejected: true });
+  },
+
+  getRolePermissions: (_token: string, roleId: string) => {
+    const db = loadLocalErpDb();
+    const role = db.roles.find((r) => r.id === roleId);
+    const perms = db.rolePermissions[roleId] ?? buildPermissionsForRole(role?.code ?? 'USER');
+    return ok({ permissions: perms });
+  },
+
+  saveRolePermissions: (_token: string, roleId: string, permissions: RolePermissionEntry[]) => {
+    const db = loadLocalErpDb();
+    db.rolePermissions[roleId] = permissions;
+    saveLocalErpDb(db, 'role-permissions-save');
+    return ok({ updated: true, permissions });
+  },
 
   // Settings, Dashboard Access Rules & Logs
-  getDashboardAccessRules: (token: string) =>
-    req<{ rules: DashboardAccessRules }>('/api/erp/dashboard-access-rules', {}, token),
-  updateDashboardAccessRules: (token: string, rules: DashboardAccessRules) =>
-    req<{ updated: boolean; rules: DashboardAccessRules }>(
-      '/api/erp/dashboard-access-rules',
-      { method: 'PUT', body: JSON.stringify({ rules }) },
-      token,
-    ),
-  getSettings: (token: string) => req<{ settings: AppSettings }>('/api/erp/settings', {}, token),
-  updateSettings: (token: string, body: Partial<AppSettings>) =>
-    req<{ updated: boolean }>('/api/erp/settings', { method: 'PATCH', body: JSON.stringify(body) }, token),
-  getActivityLogs: (token: string, limit = 60) =>
-    req<{ logs: ActivityLogRecord[] }>(`/api/erp/activity-logs?limit=${limit}`, {}, token),
+  getDashboardAccessRules: (_token: string) => ok({ rules: loadLocalErpDb().dashboardAccessRules }),
+
+  updateDashboardAccessRules: (_token: string, rules: DashboardAccessRules) => {
+    const db = loadLocalErpDb();
+    const normalized = normalizeDashboardAccessRules(rules);
+    db.dashboardAccessRules = normalized;
+    saveLocalErpDb(db, 'dashboard-access-rules');
+    return ok({ updated: true, rules: normalized });
+  },
+
+  getSettings: (_token: string) => ok({ settings: loadLocalErpDb().settings }),
+
+  updateSettings: (_token: string, body: Partial<AppSettings>) => {
+    const db = loadLocalErpDb();
+    db.settings = { ...db.settings, ...body };
+    saveLocalErpDb(db, 'settings-update');
+    return ok({ updated: true });
+  },
+
+  getActivityLogs: (_token: string, limit = 60) => {
+    const db = loadLocalErpDb();
+    return ok({ logs: db.activityLogs.slice(0, limit) });
+  },
 
   // Divisi Operasional GA
-  getDivisionOps: (token: string, division?: string, subModule?: string) => {
-    const params = new URLSearchParams();
-    if (division) params.set('division', division);
-    if (subModule) params.set('subModule', subModule);
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    return req<{ records: DivisionOpsRecord[] }>(`/api/erp/division-ops${qs}`, {}, token);
+  getDivisionOps: (_token: string, division?: string, subModule?: string) => {
+    const db = loadLocalErpDb();
+    let records = [...db.divisionOps];
+    if (division) {
+      records = records.filter((r) => r.division.toLowerCase() === division.toLowerCase());
+    }
+    if (subModule) {
+      records = records.filter((r) => r.subModule.toLowerCase() === subModule.toLowerCase());
+    }
+    return ok({ records });
   },
-  createDivisionOps: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; recordCode: string }>('/api/erp/division-ops', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateDivisionOps: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/division-ops/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
-  deleteDivisionOps: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/division-ops/${id}`, { method: 'DELETE' }, token),
+
+  createDivisionOps: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('div');
+    const division = (body.division as GaDivisionKey) || 'security';
+    const recordCode = `${division.slice(0, 3).toUpperCase()}-${new Date().getFullYear()}-${String(db.divisionOps.length + 1).padStart(3, '0')}`;
+    const rec: DivisionOpsRecord = {
+      id,
+      recordCode,
+      division,
+      subModule: String(body.subModule || 'Operasional'),
+      recordDate: String(body.recordDate || getLocalIsoDate()),
+      shift: String(body.shift || 'Pagi'),
+      area: String(body.area || 'Area RS MHKN'),
+      title: String(body.title || 'Laporan Operasional'),
+      pic: String(body.pic || actor?.name || 'Petugas GA'),
+      metricValue: String(body.metricValue || '-'),
+      status: (body.status as DivisionOpsRecord['status']) || 'Normal',
+      notes: String(body.notes || ''),
+      createdAt: new Date().toISOString(),
+    };
+    db.divisionOps.unshift(rec);
+    appendActivityLog(db, actor, `div-${division}`, 'CREATE', 'division_ops', id, `Tambah laporan ${recordCode}: ${rec.title}`);
+    saveLocalErpDb(db, 'division-ops-create');
+    return ok({ id, recordCode });
+  },
+
+  updateDivisionOps: (token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const idx = db.divisionOps.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.divisionOps[idx] = { ...db.divisionOps[idx], ...body } as DivisionOpsRecord;
+      appendActivityLog(db, actor, 'division-ops', 'UPDATE', 'division_ops', id, `Update laporan ${db.divisionOps[idx].recordCode}`);
+      saveLocalErpDb(db, 'division-ops-update');
+    }
+    return ok({ updated: true });
+  },
+
+  deleteDivisionOps: (token: string, id: string) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    db.divisionOps = db.divisionOps.filter((r) => r.id !== id);
+    appendActivityLog(db, actor, 'division-ops', 'DELETE', 'division_ops', id, `Hapus laporan divisi ${id}`);
+    saveLocalErpDb(db, 'division-ops-delete');
+    return ok({ deleted: true });
+  },
 
   // Perizinan
-  getLicenses: (token: string) => req<{ records: GaLicenseRecord[] }>('/api/erp/licenses', {}, token),
-  createLicense: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; licenseCode: string }>('/api/erp/licenses', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateLicense: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/licenses/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
-  deleteLicense: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/licenses/${id}`, { method: 'DELETE' }, token),
+  getLicenses: (_token: string) => ok({ records: loadLocalErpDb().licenses }),
 
-  // Budget & Anggaran GA
-  getBudgets: (token: string) => req<{ records: GaBudgetRecord[] }>('/api/erp/budgets', {}, token),
-  createBudget: (token: string, body: Record<string, unknown>) =>
-    req<{ id: string; budgetCode: string }>('/api/erp/budgets', { method: 'POST', body: JSON.stringify(body) }, token),
-  updateBudget: (token: string, id: string, body: Record<string, unknown>) =>
-    req<{ updated: boolean }>(`/api/erp/budgets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }, token),
-  deleteBudget: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/budgets/${id}`, { method: 'DELETE' }, token),
+  createLicense: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('lic');
+    const licenseCode = `IZN-${new Date().getFullYear()}-${String(db.licenses.length + 1).padStart(3, '0')}`;
+    db.licenses.unshift({
+      id,
+      licenseCode,
+      licenseName: String(body.licenseName || 'Dokumen Perizinan'),
+      issuer: String(body.issuer || 'Instansi Terkait'),
+      category: String(body.category || 'Outsource'),
+      issueDate: String(body.issueDate || getLocalIsoDate()),
+      expiryDate: String(body.expiryDate || getLocalIsoDate()),
+      pic: String(body.pic || actor?.name || 'Admin GA'),
+      renewalStatus: (body.renewalStatus as GaLicenseRecord['renewalStatus']) || 'Aktif',
+      slaDays: Number(body.slaDays) || 30,
+      notes: String(body.notes || ''),
+      createdAt: new Date().toISOString(),
+    });
+    saveLocalErpDb(db, 'license-create');
+    return ok({ id, licenseCode });
+  },
 
-  // Super Admin Database & Excel Worksheet Explorer + Password Reset
-  resetUserPassword: (token: string, id: string, newPin: string) =>
-    req<{ updated: boolean }>(`/api/erp/users/${id}/reset-password`, { method: 'POST', body: JSON.stringify({ newPin }) }, token),
-  getDatabaseWorksheetOverview: (token: string) =>
-    req<DatabaseWorksheetOverview>('/api/erp/database-worksheet/overview', {}, token),
-  getDatabaseWorksheetTable: (token: string, tableName: string) =>
-    req<DatabaseWorksheetTableData>(`/api/erp/database-worksheet/table/${encodeURIComponent(tableName)}`, {}, token),
-  exportAllDatabaseWorksheets: (token: string) =>
-    req<{
-      sheets: Array<{ sheetName: string; columns: string[]; rows: Array<Record<string, string | number>> }>;
-    }>('/api/erp/database-worksheet/export-all', {}, token),
-  saveExternalWorksheetLink: (token: string, body: { url: string; name: string }) =>
-    req<{ updated: boolean; externalWorksheetUrl: string; externalWorksheetName: string }>(
-      '/api/erp/database-worksheet/worksheet-link',
-      { method: 'PUT', body: JSON.stringify(body) },
-      token,
-    ),
+  updateLicense: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.licenses.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.licenses[idx] = { ...db.licenses[idx], ...body } as GaLicenseRecord;
+      saveLocalErpDb(db, 'license-update');
+    }
+    return ok({ updated: true });
+  },
 
-  // Vehicle Hygiene Checklists (Synced across Ceklist Transport Hygiene & Hygiene Module)
+  deleteLicense: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.licenses = db.licenses.filter((r) => r.id !== id);
+    saveLocalErpDb(db, 'license-delete');
+    return ok({ deleted: true });
+  },
+
+  // Budget
+  getBudgets: (_token: string) => ok({ records: loadLocalErpDb().budgets }),
+
+  createBudget: (token: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const actor = getActorFromToken(db, token);
+    const id = uid('bdg');
+    const budgetCode = `BDG-${new Date().getFullYear()}-${String(db.budgets.length + 1).padStart(2, '0')}`;
+    db.budgets.unshift({
+      id,
+      budgetCode,
+      divisionName: String(body.divisionName || 'General Affairs'),
+      period: String(body.period || getLocalIsoDate().slice(0, 7)),
+      category: (body.category as GaBudgetRecord['category']) || 'Alokasi Rutin',
+      title: String(body.title || 'Pos Anggaran GA'),
+      allocatedAmount: Number(body.allocatedAmount) || 0,
+      realizedAmount: Number(body.realizedAmount) || 0,
+      requester: String(body.requester || actor?.name || 'Admin GA'),
+      verificationStatus: (body.verificationStatus as GaBudgetRecord['verificationStatus']) || 'Draft',
+      notes: String(body.notes || ''),
+      createdAt: new Date().toISOString(),
+    });
+    saveLocalErpDb(db, 'budget-create');
+    return ok({ id, budgetCode });
+  },
+
+  updateBudget: (_token: string, id: string, body: Record<string, unknown>) => {
+    const db = loadLocalErpDb();
+    const idx = db.budgets.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.budgets[idx] = { ...db.budgets[idx], ...body } as GaBudgetRecord;
+      saveLocalErpDb(db, 'budget-update');
+    }
+    return ok({ updated: true });
+  },
+
+  deleteBudget: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.budgets = db.budgets.filter((r) => r.id !== id);
+    saveLocalErpDb(db, 'budget-delete');
+    return ok({ deleted: true });
+  },
+
+  // Super Admin Database Worksheet Explorer (LocalStorage)
+  resetUserPassword: (_token: string, _id: string, _newPin: string) => ok({ updated: true }),
+
+  getDatabaseWorksheetOverview: (_token: string): Promise<DatabaseWorksheetOverview> => {
+    const db = loadLocalErpDb();
+    return ok({
+      databaseName: 'DASHBOARD_GA_MHKN_LOCAL',
+      engine: 'Browser LocalStorage + Google Sheets Sync',
+      externalWorksheetUrl: db.externalWorksheetUrl,
+      externalWorksheetName: db.externalWorksheetName,
+      tables: [
+        { tableName: 'division_ops', label: 'Pelaporan 9 Bagian', sheetName: 'Pelaporan_Bagian', rowCount: db.divisionOps.length },
+        { tableName: 'slas', label: 'SLA Periode', sheetName: 'SLA_Periode', rowCount: db.slas.length },
+        { tableName: 'inspections', label: 'Inspeksi GA (D/W/M)', sheetName: 'Inspeksi_GA', rowCount: db.inspections.length },
+        { tableName: 'assets', label: 'Aset Non Medis', sheetName: 'Aset_Non_Medis', rowCount: db.assets.length },
+        { tableName: 'licenses', label: 'Perizinan GA', sheetName: 'Perizinan_GA', rowCount: db.licenses.length },
+        { tableName: 'budgets', label: 'Budget GA', sheetName: 'Budget_GA', rowCount: db.budgets.length },
+      ],
+    });
+  },
+
+  getDatabaseWorksheetTable: (_token: string, tableName: string): Promise<DatabaseWorksheetTableData> => {
+    const db = loadLocalErpDb();
+    if (tableName === 'slas') {
+      return ok({
+        tableName,
+        label: 'SLA Periode',
+        sheetName: 'SLA_Periode',
+        columns: ['Kode', 'Bagian', 'Target', 'Aktual', 'PIC', 'Status', 'Catatan'],
+        rows: db.slas.map((s) => ({
+          Kode: s.slaCode,
+          Bagian: s.category,
+          Target: s.targetDate,
+          Aktual: s.actualDate || '-',
+          PIC: s.responsiblePerson,
+          Status: s.status,
+          Catatan: s.notes,
+        })),
+      });
+    }
+    if (tableName === 'inspections') {
+      return ok({
+        tableName,
+        label: 'Inspeksi GA',
+        sheetName: 'Inspeksi_GA',
+        columns: ['Kode', 'Tipe', 'Tanggal', 'Lokasi', 'Inspektor', 'Skor', 'Status'],
+        rows: db.inspections.map((i) => ({
+          Kode: i.inspectionCode,
+          Tipe: i.inspectionType,
+          Tanggal: i.inspectionDate,
+          Lokasi: i.location,
+          Inspektor: i.inspector,
+          Skor: i.score,
+          Status: i.status,
+        })),
+      });
+    }
+    return ok({
+      tableName,
+      label: 'Pelaporan Bagian',
+      sheetName: 'Pelaporan_Bagian',
+      columns: ['Kode', 'Bagian', 'Sub-Modul', 'Tanggal', 'Shift', 'Area', 'Judul', 'Status'],
+      rows: db.divisionOps.map((d) => ({
+        Kode: d.recordCode,
+        Bagian: d.division,
+        'Sub-Modul': d.subModule,
+        Tanggal: d.recordDate,
+        Shift: d.shift,
+        Area: d.area,
+        Judul: d.title,
+        Status: d.status,
+      })),
+    });
+  },
+
+  exportAllDatabaseWorksheets: (_token: string) => {
+    const db = loadLocalErpDb();
+    return ok({
+      sheets: [
+        {
+          sheetName: 'Pelaporan_Bagian',
+          columns: ['Kode', 'Bagian', 'SubModul', 'Tanggal', 'Shift', 'Area', 'Judul', 'PIC', 'Status'],
+          rows: db.divisionOps.map((d) => ({
+            Kode: d.recordCode,
+            Bagian: d.division,
+            SubModul: d.subModule,
+            Tanggal: d.recordDate,
+            Shift: d.shift,
+            Area: d.area,
+            Judul: d.title,
+            PIC: d.pic,
+            Status: d.status,
+          })),
+        },
+        {
+          sheetName: 'SLA_Periode',
+          columns: ['Kode', 'Bagian', 'Target', 'Aktual', 'PIC', 'Status', 'Catatan'],
+          rows: db.slas.map((s) => ({
+            Kode: s.slaCode,
+            Bagian: s.category,
+            Target: s.targetDate,
+            Aktual: s.actualDate || '-',
+            PIC: s.responsiblePerson,
+            Status: s.status,
+            Catatan: s.notes,
+          })),
+        },
+        {
+          sheetName: 'Inspeksi_GA',
+          columns: ['Kode', 'Tipe', 'Tanggal', 'Lokasi', 'Inspektor', 'Skor', 'Status'],
+          rows: db.inspections.map((i) => ({
+            Kode: i.inspectionCode,
+            Tipe: i.inspectionType,
+            Tanggal: i.inspectionDate,
+            Lokasi: i.location,
+            Inspektor: i.inspector,
+            Skor: i.score,
+            Status: i.status,
+          })),
+        },
+      ],
+    });
+  },
+
+  saveExternalWorksheetLink: (_token: string, body: { url: string; name: string }) => {
+    const db = loadLocalErpDb();
+    db.externalWorksheetUrl = body.url;
+    db.externalWorksheetName = body.name;
+    saveLocalErpDb(db, 'external-worksheet-link');
+    return ok({ updated: true, externalWorksheetUrl: body.url, externalWorksheetName: body.name });
+  },
+
+  // Vehicle Hygiene Logs
   getVehicleHygieneLogs: (
-    token: string,
+    _token: string,
     params?: { logDate?: string; month?: string; category?: VehicleHygieneCategory; plateNumber?: string },
   ) => {
-    const qs = new URLSearchParams();
-    if (params?.month) qs.set('month', params.month);
-    else if (params?.logDate) qs.set('logDate', params.logDate);
-    if (params?.category) qs.set('category', params.category);
-    if (params?.plateNumber) qs.set('plateNumber', params.plateNumber);
-    const query = qs.toString() ? `?${qs.toString()}` : '';
-    return req<{ logs: VehicleHygieneLogRecord[] }>(`/api/erp/vehicle-hygiene${query}`, {}, token);
+    const db = loadLocalErpDb();
+    let logs = [...db.vehicleHygieneLogs];
+    if (params?.month) logs = logs.filter((l) => l.logDate.startsWith(params.month!));
+    else if (params?.logDate) logs = logs.filter((l) => l.logDate === params.logDate);
+    if (params?.category) logs = logs.filter((l) => l.vehicleCategory === params.category);
+    if (params?.plateNumber) logs = logs.filter((l) => l.plateNumber === params.plateNumber);
+    return ok({ logs });
   },
+
   saveVehicleHygieneLog: (
-    token: string,
+    _token: string,
     body: {
       logDate: string;
       vehicleCategory: VehicleHygieneCategory;
@@ -633,28 +1927,54 @@ export const erpApi = {
       picName?: string;
       notes?: string;
     },
-  ) =>
-    req<{ id: string; saved: boolean }>(
-      '/api/erp/vehicle-hygiene',
-      { method: 'PUT', body: JSON.stringify(body) },
-      token,
-    ),
+  ) => {
+    const db = loadLocalErpDb();
+    const existingIdx = db.vehicleHygieneLogs.findIndex(
+      (l) => l.logDate === body.logDate && l.plateNumber === body.plateNumber && l.shift === body.shift,
+    );
+    const id = existingIdx >= 0 ? db.vehicleHygieneLogs[existingIdx].id : uid('vhl');
+    const rec: VehicleHygieneLogRecord = {
+      id,
+      logDate: body.logDate,
+      vehicleCategory: body.vehicleCategory,
+      plateNumber: body.plateNumber,
+      vehicleBrand: body.vehicleBrand,
+      manufactureYear: body.manufactureYear,
+      monthLabel: body.monthLabel,
+      shift: body.shift,
+      items: body.items,
+      photoAttachmentId: body.photoAttachmentId ?? null,
+      photoName: body.photoName ?? '',
+      signatureData: body.signatureData ?? '',
+      driverParaf: body.driverParaf,
+      staffGaName: body.staffGaName,
+      staffGaSignatureData: body.staffGaSignatureData,
+      picName: body.picName ?? '',
+      notes: body.notes,
+      updatedAt: new Date().toISOString(),
+    };
+    if (existingIdx >= 0) db.vehicleHygieneLogs[existingIdx] = rec;
+    else db.vehicleHygieneLogs.unshift(rec);
+    saveLocalErpDb(db, 'vehicle-hygiene-save');
+    return ok({ id, saved: true });
+  },
 
-  // Fleet Operational Checklists (3-Shift Mobil/Motor Operasional & Ambulance)
+  // Fleet Operational Logs
   getFleetOperationalLogs: (
-    token: string,
+    _token: string,
     params?: { logDate?: string; month?: string; category?: VehicleHygieneCategory; plateNumber?: string },
   ) => {
-    const qs = new URLSearchParams();
-    if (params?.month) qs.set('month', params.month);
-    else if (params?.logDate) qs.set('logDate', params.logDate);
-    if (params?.category) qs.set('category', params.category);
-    if (params?.plateNumber) qs.set('plateNumber', params.plateNumber);
-    const query = qs.toString() ? `?${qs.toString()}` : '';
-    return req<{ logs: FleetOperationalLogRecord[] }>(`/api/erp/fleet-operational-checklists${query}`, {}, token);
+    const db = loadLocalErpDb();
+    let logs = [...db.fleetOperationalLogs];
+    if (params?.month) logs = logs.filter((l) => l.logDate.startsWith(params.month!));
+    else if (params?.logDate) logs = logs.filter((l) => l.logDate === params.logDate);
+    if (params?.category) logs = logs.filter((l) => l.vehicleCategory === params.category);
+    if (params?.plateNumber) logs = logs.filter((l) => l.plateNumber === params.plateNumber);
+    return ok({ logs });
   },
+
   saveFleetOperationalLog: (
-    token: string,
+    _token: string,
     body: {
       logDate: string;
       vehicleCategory: VehicleHygieneCategory;
@@ -673,44 +1993,81 @@ export const erpApi = {
       notes?: string;
       photoAttachments?: Array<{ attachmentId: string; fileName: string }>;
     },
-  ) =>
-    req<{ id: string; saved: boolean }>(
-      '/api/erp/fleet-operational-checklists',
-      { method: 'PUT', body: JSON.stringify(body) },
-      token,
-    ),
-
-  // Hygiene Monthly Cleaning Forms (Kulkas, Wastafel Sputum, Dispenser)
-  getHygieneMonthlyLogs: (token: string, formType?: HygieneMonthlyFormType) => {
-    const qs = formType ? `?formType=${encodeURIComponent(formType)}` : '';
-    return req<{ logs: HygieneMonthlyCleaningRecord[] }>(`/api/erp/hygiene-monthly-cleaning${qs}`, {}, token);
+  ) => {
+    const db = loadLocalErpDb();
+    const existingIdx = db.fleetOperationalLogs.findIndex(
+      (l) => l.logDate === body.logDate && l.plateNumber === body.plateNumber && l.shift === body.shift,
+    );
+    const id = existingIdx >= 0 ? db.fleetOperationalLogs[existingIdx].id : uid('fol');
+    const rec: FleetOperationalLogRecord = {
+      id,
+      logDate: body.logDate,
+      vehicleCategory: body.vehicleCategory,
+      plateNumber: body.plateNumber,
+      vehicleBrand: body.vehicleBrand,
+      manufactureYear: body.manufactureYear,
+      monthLabel: body.monthLabel,
+      shift: body.shift,
+      items: body.items,
+      driverParaf: body.driverParaf ?? '',
+      staffGaParaf: body.staffGaParaf ?? '',
+      staffGaSignatureData: body.staffGaSignatureData,
+      igdParaf: body.igdParaf ?? '',
+      picName: body.picName ?? '',
+      signatureData: body.signatureData ?? '',
+      notes: body.notes ?? '',
+      photoAttachments: body.photoAttachments,
+      updatedAt: new Date().toISOString(),
+    };
+    if (existingIdx >= 0) db.fleetOperationalLogs[existingIdx] = rec;
+    else db.fleetOperationalLogs.unshift(rec);
+    saveLocalErpDb(db, 'fleet-op-log-save');
+    return ok({ id, saved: true });
   },
+
+  // Hygiene Monthly Cleaning
+  getHygieneMonthlyLogs: (_token: string, formType?: HygieneMonthlyFormType) => {
+    const db = loadLocalErpDb();
+    const logs = formType ? db.hygieneMonthlyLogs.filter((l) => l.formType === formType) : db.hygieneMonthlyLogs;
+    return ok({ logs });
+  },
+
   createHygieneMonthlyLog: (
-    token: string,
-    body: {
-      formType: HygieneMonthlyFormType;
-      location: string;
-      cleanDate: string;
-      officerName: string;
-      signatureData?: string;
-      notes?: string;
-    },
-  ) =>
-    req<{ id: string }>(
-      '/api/erp/hygiene-monthly-cleaning',
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
-  deleteHygieneMonthlyLog: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/hygiene-monthly-cleaning/${id}`, { method: 'DELETE' }, token),
-
-  // Hygiene Laporan Logistik (Gudang Umum, Gudang Farmasi, Vendor)
-  getHygieneLogistics: (token: string, sourceGroup?: HygieneLogisticsSource) => {
-    const qs = sourceGroup ? `?sourceGroup=${encodeURIComponent(sourceGroup)}` : '';
-    return req<{ records: HygieneLogisticsRecord[] }>(`/api/erp/hygiene-logistics${qs}`, {}, token);
+    _token: string,
+    body: { formType: HygieneMonthlyFormType; location: string; cleanDate: string; officerName: string; signatureData?: string; notes?: string },
+  ) => {
+    const db = loadLocalErpDb();
+    const id = uid('hml');
+    db.hygieneMonthlyLogs.unshift({
+      id,
+      formType: body.formType,
+      location: body.location,
+      cleanDate: body.cleanDate,
+      officerName: body.officerName,
+      signatureData: body.signatureData ?? '',
+      notes: body.notes ?? '',
+      createdAt: new Date().toISOString(),
+    });
+    saveLocalErpDb(db, 'hygiene-monthly-create');
+    return ok({ id });
   },
+
+  deleteHygieneMonthlyLog: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.hygieneMonthlyLogs = db.hygieneMonthlyLogs.filter((l) => l.id !== id);
+    saveLocalErpDb(db, 'hygiene-monthly-delete');
+    return ok({ deleted: true });
+  },
+
+  // Hygiene Logistics
+  getHygieneLogistics: (_token: string, sourceGroup?: HygieneLogisticsSource) => {
+    const db = loadLocalErpDb();
+    const records = sourceGroup ? db.hygieneLogistics.filter((r) => r.sourceGroup === sourceGroup) : db.hygieneLogistics;
+    return ok({ records });
+  },
+
   createHygieneLogistics: (
-    token: string,
+    _token: string,
     body: {
       sourceGroup: HygieneLogisticsSource;
       itemName: string;
@@ -722,36 +2079,59 @@ export const erpApi = {
       status?: 'Tersedia' | 'Permintaan' | 'Dikirim' | 'Selesai';
       notes?: string;
     },
-  ) =>
-    req<{ id: string; recordCode: string }>(
-      '/api/erp/hygiene-logistics',
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
+  ) => {
+    const db = loadLocalErpDb();
+    const id = uid('hlog');
+    const recordCode = `LOG-${String(db.hygieneLogistics.length + 1).padStart(3, '0')}`;
+    db.hygieneLogistics.unshift({
+      id,
+      recordCode,
+      sourceGroup: body.sourceGroup,
+      itemName: body.itemName,
+      qty: body.qty,
+      unit: body.unit,
+      area: body.area,
+      reportDate: body.reportDate,
+      officerName: body.officerName,
+      status: body.status ?? 'Tersedia',
+      notes: body.notes ?? '',
+      createdAt: new Date().toISOString(),
+    });
+    saveLocalErpDb(db, 'hygiene-logistics-create');
+    return ok({ id, recordCode });
+  },
+
   updateHygieneLogistics: (
-    token: string,
+    _token: string,
     id: string,
     body: { status?: 'Tersedia' | 'Permintaan' | 'Dikirim' | 'Selesai'; qty?: number; notes?: string },
-  ) =>
-    req<{ updated: boolean }>(
-      `/api/erp/hygiene-logistics/${id}`,
-      { method: 'PATCH', body: JSON.stringify(body) },
-      token,
-    ),
-  deleteHygieneLogistics: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/hygiene-logistics/${id}`, { method: 'DELETE' }, token),
-
-  // Hygiene Monitoring (Sabun & Sanitizer, Tisu, Pro Bin, Pro Mat, Kebersihan Periodik, Coating & Kristal)
-  getHygieneMonitoring: (token: string, category?: HygieneCategoryKey) => {
-    const qs = category ? `?category=${encodeURIComponent(category)}` : '';
-    return req<{ items: HygieneDispenserItemRecord[]; refillLogs: HygieneRefillLogRecord[] }>(
-      `/api/erp/hygiene-monitoring${qs}`,
-      {},
-      token,
-    );
+  ) => {
+    const db = loadLocalErpDb();
+    const idx = db.hygieneLogistics.findIndex((r) => r.id === id);
+    if (idx >= 0) {
+      db.hygieneLogistics[idx] = { ...db.hygieneLogistics[idx], ...body };
+      saveLocalErpDb(db, 'hygiene-logistics-update');
+    }
+    return ok({ updated: true });
   },
+
+  deleteHygieneLogistics: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.hygieneLogistics = db.hygieneLogistics.filter((r) => r.id !== id);
+    saveLocalErpDb(db, 'hygiene-logistics-delete');
+    return ok({ deleted: true });
+  },
+
+  // Hygiene Monitoring
+  getHygieneMonitoring: (_token: string, category?: HygieneCategoryKey) => {
+    const db = loadLocalErpDb();
+    const items = category ? db.hygieneItems.filter((i) => i.categoryKey === category) : db.hygieneItems;
+    const refillLogs = category ? db.hygieneRefillLogs.filter((l) => l.categoryKey === category) : db.hygieneRefillLogs;
+    return ok({ items, refillLogs });
+  },
+
   createHygieneMonitoringItem: (
-    token: string,
+    _token: string,
     body: {
       categoryKey: HygieneCategoryKey;
       area: string;
@@ -764,73 +2144,121 @@ export const erpApi = {
       officerName?: string;
       notes?: string;
     },
-  ) =>
-    req<{ id: string; code: string }>(
-      '/api/erp/hygiene-monitoring',
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
+  ) => {
+    const db = loadLocalErpDb();
+    const id = uid('hitem');
+    const code = `HYG-${String(db.hygieneItems.length + 1).padStart(3, '0')}`;
+    const nowIso = new Date().toISOString();
+    db.hygieneItems.unshift({
+      id,
+      categoryKey: body.categoryKey,
+      code,
+      area: body.area,
+      productType: body.productType,
+      vendor: body.vendor ?? '-',
+      statusIsi: body.statusIsi,
+      stockQty: body.stockQty ?? 10,
+      stockUnit: body.stockUnit ?? 'Unit',
+      minStock: body.minStock ?? 3,
+      lastCheckedAt: nowIso,
+      officerName: body.officerName ?? 'PJ Hygiene',
+      notes: body.notes ?? '',
+      updatedAt: nowIso,
+    });
+    saveLocalErpDb(db, 'hygiene-item-create');
+    return ok({ id, code });
+  },
+
   updateHygieneMonitoringItem: (
-    token: string,
+    _token: string,
     id: string,
-    body: {
-      statusIsi?: 'Terisi Baik' | 'Hampir Habis' | 'Perlu Isi Ulang';
-      stockQty?: number;
-      officerName?: string;
-      notes?: string;
-    },
-  ) =>
-    req<{ updated: boolean }>(
-      `/api/erp/hygiene-monitoring/${id}`,
-      { method: 'PATCH', body: JSON.stringify(body) },
-      token,
-    ),
+    body: { statusIsi?: 'Terisi Baik' | 'Hampir Habis' | 'Perlu Isi Ulang'; stockQty?: number; officerName?: string; notes?: string },
+  ) => {
+    const db = loadLocalErpDb();
+    const idx = db.hygieneItems.findIndex((i) => i.id === id);
+    if (idx >= 0) {
+      const nowIso = new Date().toISOString();
+      db.hygieneItems[idx] = { ...db.hygieneItems[idx], ...body, lastCheckedAt: nowIso, updatedAt: nowIso };
+      saveLocalErpDb(db, 'hygiene-item-update');
+    }
+    return ok({ updated: true });
+  },
+
   refillHygieneMonitoringItem: (
-    token: string,
+    _token: string,
     id: string,
     body: { qtyAdded: number; officerName?: string; notes?: string },
-  ) =>
-    req<{ id: string; stockQty: number }>(
-      `/api/erp/hygiene-monitoring/${id}/refill`,
-      { method: 'POST', body: JSON.stringify(body) },
-      token,
-    ),
-  deleteHygieneMonitoringItem: (token: string, id: string) =>
-    req<{ deleted: boolean }>(`/api/erp/hygiene-monitoring/${id}`, { method: 'DELETE' }, token),
+  ) => {
+    const db = loadLocalErpDb();
+    const item = db.hygieneItems.find((i) => i.id === id);
+    const logId = uid('hrfl');
+    let stockQty = body.qtyAdded;
+    if (item) {
+      item.stockQty = (item.stockQty || 0) + (Number(body.qtyAdded) || 0);
+      item.statusIsi = 'Terisi Baik';
+      item.updatedAt = new Date().toISOString();
+      stockQty = item.stockQty;
+      db.hygieneRefillLogs.unshift({
+        id: logId,
+        itemId: item.id,
+        categoryKey: item.categoryKey,
+        refillDate: getLocalIsoDate(),
+        refillTime: new Date().toTimeString().slice(0, 5),
+        area: item.area,
+        productType: item.productType,
+        vendor: item.vendor,
+        qtyAdded: body.qtyAdded,
+        unit: item.stockUnit,
+        officerName: body.officerName ?? 'PJ Hygiene',
+        notes: body.notes ?? '',
+        createdAt: new Date().toISOString(),
+      });
+      saveLocalErpDb(db, 'hygiene-item-refill');
+    }
+    return ok({ id: logId, stockQty });
+  },
 
-  // Public Barcode / QR Scan Vehicle Operational & Hygiene Checklist (Tanpa Login, Read-Only)
+  deleteHygieneMonitoringItem: (_token: string, id: string) => {
+    const db = loadLocalErpDb();
+    db.hygieneItems = db.hygieneItems.filter((i) => i.id !== id);
+    saveLocalErpDb(db, 'hygiene-item-delete');
+    return ok({ deleted: true });
+  },
+
+  // Public Barcode / QR Scan Vehicle Operational & Hygiene Checklist (100% Client-Side)
   getPublicVehicleChecklist: (params: {
     plate?: string;
     barcode?: string;
     category?: string;
     date?: string;
   }) => {
-    const qs = new URLSearchParams();
-    if (params.plate) qs.set('plate', params.plate);
-    if (params.barcode) qs.set('barcode', params.barcode);
-    if (params.category) qs.set('category', params.category);
-    if (params.date) qs.set('date', params.date);
-    const queryStr = qs.toString() ? `?${qs.toString()}` : '';
-    return req<{
-      logDate: string;
-      selectedUnit: {
-        plateNumber: string;
-        brandModel: string;
-        year: string;
-        category: VehicleHygieneCategory;
-        barcodeId: string;
-      };
-      units: Array<{
-        plateNumber: string;
-        brandModel: string;
-        year: string;
-        category: VehicleHygieneCategory;
-        barcodeId: string;
-      }>;
-      recentDates: string[];
-      operationalLogs: FleetOperationalLogRecord[];
-      hygieneLogs: VehicleHygieneLogRecord[];
-      photoPreviews: Record<string, string>;
-    }>(`/api/erp/public/vehicle-checklist${queryStr}`);
+    const db = loadLocalErpDb();
+    const units = getPublicVehicleCatalog(db);
+    const selectedUnit =
+      units.find((u) => (params.plate && u.plateNumber === params.plate) || (params.barcode && u.barcodeId === params.barcode)) ??
+      units.find((u) => params.category && u.category === params.category) ??
+      units[0];
+    const logDate = params.date || getLocalIsoDate();
+    const operationalLogs = db.fleetOperationalLogs.filter(
+      (l) => l.plateNumber === selectedUnit.plateNumber && l.logDate === logDate,
+    );
+    const hygieneLogs = db.vehicleHygieneLogs.filter(
+      (l) => l.plateNumber === selectedUnit.plateNumber && l.logDate === logDate,
+    );
+    const photoPreviews: Record<string, string> = {};
+    for (const [k, att] of Object.entries(db.attachments)) {
+      photoPreviews[k] = att.dataBase64.startsWith('data:')
+        ? att.dataBase64
+        : `data:${att.mimeType};base64,${att.dataBase64}`;
+    }
+    return ok({
+      logDate,
+      selectedUnit,
+      units,
+      recentDates: [logDate],
+      operationalLogs,
+      hygieneLogs,
+      photoPreviews,
+    });
   },
 };

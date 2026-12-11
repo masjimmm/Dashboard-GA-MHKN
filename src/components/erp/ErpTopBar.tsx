@@ -1,6 +1,7 @@
 import {
   Bell,
   Calendar,
+  Database,
   Menu,
   Moon,
   PenTool,
@@ -21,6 +22,8 @@ interface ErpTopBarProps {
   onChangeCustomDates: (from: string, to: string) => void;
   onNavigateMenu: (menu: ErpMenuId) => void;
   onOpenPdfSettings: () => void;
+  showDatabaseSheets?: boolean;
+  onOpenDatabaseSheets?: () => void;
   isDark: boolean;
   onToggleTheme: () => void;
   onOpenMobileMenu: () => void;
@@ -36,6 +39,8 @@ export function ErpTopBar({
   onChangeCustomDates,
   onNavigateMenu,
   onOpenPdfSettings,
+  showDatabaseSheets = false,
+  onOpenDatabaseSheets,
   isDark,
   onToggleTheme,
   onOpenMobileMenu,
@@ -76,8 +81,19 @@ export function ErpTopBar({
           </div>
         </div>
 
-        {/* Right: PDF Settings shortcut, Date filter, Notifications, Theme */}
+        {/* Right: Database Sheets, PDF Settings shortcut, Date filter, Notifications, Theme */}
         <div className="flex items-center gap-2 shrink-0">
+          {showDatabaseSheets && onOpenDatabaseSheets && (
+            <button
+              type="button"
+              onClick={onOpenDatabaseSheets}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full btn-liquid-glass text-xs font-bold text-[#0B2C5F] dark:text-emerald-200 border border-[#00A859]/30 hover:border-[#00A859]/55 cursor-pointer"
+            >
+              <Database className="w-3.5 h-3.5 text-[#00A859] dark:text-emerald-300" />
+              <span className="hidden sm:inline">Database Sheets</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenPdfSettings}

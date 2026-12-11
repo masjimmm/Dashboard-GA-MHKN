@@ -6,6 +6,7 @@ import {
   Plus,
   Settings2,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   DepartmentRecord,
@@ -597,6 +598,15 @@ export function SlaInspectionModule({
         )}
       </div>
 
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={`${mode}-${periodFilter}`}
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+          className="space-y-4"
+        >
       {mode === 'sla' ? (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -836,6 +846,8 @@ export function SlaInspectionModule({
           </div>
         </div>
       )}
+        </motion.div>
+      </AnimatePresence>
 
       {/* SLA Create Liquid Glass Modal */}
       {openSla && (

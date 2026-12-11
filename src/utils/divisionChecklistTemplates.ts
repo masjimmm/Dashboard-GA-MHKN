@@ -355,13 +355,23 @@ export function loadDivisionChecklistState(
   }
 }
 
-export function saveDivisionChecklistState(state: DivisionDailyChecklistState): void {
+export function saveDivisionChecklistState(
+  state: DivisionDailyChecklistState,
+  emitSyncEvent = true,
+): void {
   if (typeof window === 'undefined') return;
   const payload = { ...state, updatedAt: new Date().toISOString() };
   window.localStorage.setItem(
     getDivisionChecklistStorageKey(state.divisionId, state.dateIso),
     JSON.stringify(payload),
   );
+  if (emitSyncEvent) {
+    window.dispatchEvent(
+      new CustomEvent('mhkn-ga-data-mutated', {
+        detail: { source: `checklist-${state.divisionId}`, at: Date.now() },
+      }),
+    );
+  }
 }
 
 export function computeChecklistStats(

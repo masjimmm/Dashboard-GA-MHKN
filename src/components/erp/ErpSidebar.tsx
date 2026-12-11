@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  Database,
   ExternalLink,
   FileCheck2,
   FileText,
@@ -64,6 +65,7 @@ interface ErpSidebarProps {
   dashboardAccessRules?: DashboardAccessRules;
   onOpenPortalFmsga: () => void;
   onOpenPdfSettings: () => void;
+  onOpenDatabaseSheets?: () => void;
   onUpdateOfficerName: (newName: string) => Promise<void> | void;
   onLogout: () => void;
 }
@@ -99,6 +101,7 @@ export function ErpSidebar({
   dashboardAccessRules,
   onOpenPortalFmsga,
   onOpenPdfSettings,
+  onOpenDatabaseSheets,
   onUpdateOfficerName,
   onLogout,
 }: ErpSidebarProps) {
@@ -567,6 +570,23 @@ export function ErpSidebar({
             <PenTool className="w-4 h-4 shrink-0 text-[#0077B6] dark:text-sky-300" />
             {!isCollapsed && <span className="truncate">Setting PDF &amp; TTD</span>}
           </button>
+
+          {roleCode === 'SUPER_ADMIN' && onOpenDatabaseSheets && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenDatabaseSheets();
+                onCloseMobile();
+              }}
+              title={isCollapsed ? 'Database Sheets' : undefined}
+              className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-full text-[12.5px] font-bold text-[#0B2C5F] dark:text-emerald-200 bg-gradient-to-r from-[#00A859]/15 via-white/55 to-[#0077B6]/15 dark:from-emerald-500/20 dark:to-sky-500/20 hover:from-[#00A859]/25 hover:to-[#0077B6]/25 border border-white/75 dark:border-emerald-400/25 transition-all cursor-pointer ${
+                isCollapsed ? 'justify-center px-2' : ''
+              }`}
+            >
+              <Database className="w-4 h-4 shrink-0 text-[#00A859] dark:text-emerald-300" />
+              {!isCollapsed && <span className="truncate">Database Sheets</span>}
+            </button>
+          )}
 
           {roleCode === 'SUPER_ADMIN' && (
             <button

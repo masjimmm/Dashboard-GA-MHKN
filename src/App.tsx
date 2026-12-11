@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { PortalFmsgaView } from './components/PortalFmsgaView';
 import { ErpLoginView } from './components/erp/ErpLoginView';
 import { ErpSidebar } from './components/erp/ErpSidebar';
 import { ErpTopBar, type DateRangePreset } from './components/erp/ErpTopBar';
+import { GoogleSheetsSyncModal } from './components/erp/GoogleSheetsSyncModal';
 import { PdfSignatureSettingsModal } from './components/erp/PdfSignatureSettingsModal';
 import { PublicVehicleChecklistView } from './components/erp/PublicVehicleChecklistView';
 import { AssetManagementModule } from './components/erp/modules/AssetManagementModule';
@@ -58,6 +60,18 @@ import {
   resolveDefaultDashboardMenu,
 } from './utils/erpLogic';
 import { signOutGoogle } from './utils/googleAuth';
+import {
+  isValidAppsScriptUrl,
+  loadGoogleSheetsConfig,
+  pullAllDataFromGoogleSheets,
+  pushAllDataToGoogleSheets,
+} from './utils/googleSheetsSync';
+import {
+  clearActiveSession,
+  DATA_MUTATED_EVENT,
+  loadActiveSession,
+  saveActiveSession,
+} from './utils/localErpStore';
 
 const BREADCRUMBS: Record<ErpMenuId, string> = {
   dashboard: 'Dashboard',
@@ -230,14 +244,24 @@ export default function App() {
     getCurrentTransportationShift(),
   );
 
-  // In-memory ERP auth session (never persisted in localStorage)
+  // 100% Client-side persistent session (restored from localStorage on refresh)
+  const initialSessionRef = useRef<ReturnType<typeof loadActiveSession> | undefined>(undefined);
+  if (initialSessionRef.current === undefined) {
+    initialSessionRef.current = loadActiveSession();
+  }
+  const initialSession = initialSessionRef.current;
+
   const [authStatus, setAuthStatus] = useState<ErpAuthStatus | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [user, setUser] = useState<ErpUser | null>(null);
-  const [permissions, setPermissions] = useState<RolePermissionEntry[]>([]);
+  const [token, setToken] = useState<string | null>(() => initialSession?.token ?? null);
+  const [user, setUser] = useState<ErpUser | null>(() => initialSession?.user ?? null);
+  const [permissions, setPermissions] = useState<RolePermissionEntry[]>(
+    () => initialSession?.permissions ?? [],
+  );
   const [recoveryKeyBanner, setRecoveryKeyBanner] = useState<string | null>(null);
 
-  const [activeMenu, setActiveMenu] = useState<ErpMenuId>('dashboard');
+  const [activeMenu, setActiveMenu] = useState<ErpMenuId>(
+    () => initialSession?.targetMenu ?? 'dashboard',
+  );
   const [menuHistory, setMenuHistory] = useState<ErpMenuId[]>([]);
   const [selectedChecklistVehicle, setSelectedChecklistVehicle] =
     useState<SelectedChecklistVehicle | null>(() => resolveQrVehicleFromLocation());
@@ -260,6 +284,9 @@ export default function App() {
   const [masterItems, setMasterItems] = useState<MasterItemRecord[]>([]);
   const [pdfSettingsOpen, setPdfSettingsOpen] = useState(false);
   const [pdfSettingsDefaultTitle, setPdfSettingsDefaultTitle] = useState<string | undefined>(undefined);
+  const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
+  const [syncRefreshKey, setSyncRefreshKey] = useState(0);
+  const autoPullAttemptedRef = useRef(false);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -303,6 +330,82 @@ export default function App() {
       setDashboardLoading(false);
     }
   }, []);
+
+  const handleDataSynced = useCallback(() => {
+    setSyncRefreshKey((k) => k + 1);
+    if (token) {
+      loadDashboard(token, dateFrom, dateTo, meetingDate);
+      loadMasterData(token);
+    }
+  }, [token, dateFrom, dateTo, meetingDate, loadDashboard, loadMasterData]);
+
+  // Hydrate dashboard & master data on initial mount if session was restored from localStorage
+  useEffect(() => {
+    if (!token || !user) return;
+    loadDashboard(token, dateFrom, dateTo, meetingDate);
+    loadMasterData(token);
+    erpApi
+      .getDashboardAccessRules(token)
+      .then((res) => setDashboardAccessRules(res.rules))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Persist active session whenever user, permissions, token, or activeMenu updates
+  useEffect(() => {
+    if (!token || !user) return;
+    saveActiveSession({
+      token,
+      user,
+      permissions,
+      targetMenu: activeMenu,
+      savedAt: new Date().toISOString(),
+    });
+  }, [token, user, permissions, activeMenu]);
+
+  // Global Auto-Sync (1500ms debounce) for ALL roles (Admin 6666 + User 1111/2222/3333)
+  useEffect(() => {
+    if (!token || !user) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const handleDataMutated = () => {
+      const cfg = loadGoogleSheetsConfig();
+      if (!cfg.autoSync || !isValidAppsScriptUrl(cfg.scriptUrl)) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        const latestCfg = loadGoogleSheetsConfig();
+        if (!latestCfg.autoSync || !isValidAppsScriptUrl(latestCfg.scriptUrl)) return;
+        pushAllDataToGoogleSheets(
+          latestCfg.scriptUrl,
+          `Auto-Sync (${user.roleName || user.roleCode})`,
+        ).catch(() => {});
+      }, 1500);
+    };
+
+    window.addEventListener(DATA_MUTATED_EVENT, handleDataMutated);
+    return () => {
+      window.removeEventListener(DATA_MUTATED_EVENT, handleDataMutated);
+      if (timer) clearTimeout(timer);
+    };
+  }, [token, user]);
+
+  // Background startup Auto-Pull from Google Sheets when enabled
+  useEffect(() => {
+    if (!token || !user || autoPullAttemptedRef.current) return;
+    const cfg = loadGoogleSheetsConfig();
+    if (!cfg.autoSync || !isValidAppsScriptUrl(cfg.scriptUrl)) return;
+    autoPullAttemptedRef.current = true;
+    pullAllDataFromGoogleSheets(cfg.scriptUrl, {
+      forceAntiCache: false,
+      actionTitle: 'Auto-Pull Awal Sesi',
+    })
+      .then((res) => {
+        if (res.ok) {
+          handleDataSynced();
+        }
+      })
+      .catch(() => {});
+  }, [token, user, handleDataSynced]);
 
   useEffect(() => {
     if (!user) return;
@@ -383,14 +486,23 @@ export default function App() {
   ) => {
     const qrTarget = resolveQrMenuFromLocation();
     const resolvedTarget = targetMenu ?? qrTarget;
+    const initialMenu =
+      resolvedTarget ??
+      resolveDefaultDashboardMenu(newUser.roleCode, newUser.id, dashboardAccessRules, newPerms);
     setToken(newToken);
     setUser(newUser);
     setPermissions(newPerms);
     setRecoveryKeyBanner(recoveryKey ?? null);
     setSurface('erp');
-    setActiveMenu(
-      resolvedTarget ?? resolveDefaultDashboardMenu(newUser.roleCode, newUser.id, dashboardAccessRules, newPerms),
-    );
+    setActiveMenu(initialMenu);
+    autoPullAttemptedRef.current = false;
+    saveActiveSession({
+      token: newToken,
+      user: newUser,
+      permissions: newPerms,
+      targetMenu: initialMenu,
+      savedAt: new Date().toISOString(),
+    });
     erpApi
       .getDashboardAccessRules(newToken)
       .then((res) => {
@@ -405,6 +517,8 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    clearActiveSession();
+    autoPullAttemptedRef.current = false;
     setToken(null);
     setUser(null);
     setPermissions([]);
@@ -413,6 +527,7 @@ export default function App() {
     setDashboardAccessRules(getDefaultDashboardAccessRules());
     setActiveMenu('dashboard');
     setMenuHistory([]);
+    setSheetsModalOpen(false);
     signOutGoogle().catch(() => {});
     refreshAuthStatus();
   };
@@ -970,6 +1085,9 @@ export default function App() {
         dashboardAccessRules={dashboardAccessRules}
         onOpenPortalFmsga={handleOpenPortalFmsga}
         onOpenPdfSettings={() => handleOpenPdfSettings()}
+        onOpenDatabaseSheets={
+          user.roleCode === 'SUPER_ADMIN' ? () => setSheetsModalOpen(true) : undefined
+        }
         onUpdateOfficerName={handleUpdateOfficerName}
         onLogout={handleLogout}
       />
@@ -985,6 +1103,8 @@ export default function App() {
           onChangeCustomDates={handleChangeCustomDates}
           onNavigateMenu={handleSelectMenu}
           onOpenPdfSettings={() => handleOpenPdfSettings()}
+          showDatabaseSheets={user.roleCode === 'SUPER_ADMIN'}
+          onOpenDatabaseSheets={() => setSheetsModalOpen(true)}
           isDark={isDark}
           onToggleTheme={() => setIsDark((d) => !d)}
           onOpenMobileMenu={() => setMobileOpen(true)}
@@ -1130,7 +1250,18 @@ export default function App() {
               </div>
             );
           })()}
-          {renderActiveModule()}
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={`${activeMenu}-${syncRefreshKey}`}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-4"
+            >
+              {renderActiveModule()}
+            </motion.div>
+          </AnimatePresence>
         </main>
       </div>
 
@@ -1141,6 +1272,15 @@ export default function App() {
         activeDivisionTitle={pdfSettingsDefaultTitle}
         activeOfficerName={user.name}
       />
+
+      {/* Global Modal: Pengaturan Admin & Database Google Sheets (Khusus Admin GA 6666) */}
+      {user.roleCode === 'SUPER_ADMIN' && (
+        <GoogleSheetsSyncModal
+          open={sheetsModalOpen}
+          onClose={() => setSheetsModalOpen(false)}
+          onDataSynced={handleDataSynced}
+        />
+      )}
     </div>
   );
 }

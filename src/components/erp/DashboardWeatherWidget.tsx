@@ -106,19 +106,69 @@ export function DashboardWeatherWidget() {
   const [locationHint, setLocationHint] = useState<string | null>(null);
   const coordsRef = useRef<DeviceCoords | null>(null);
 
-  const fetchWeatherForCoords = useCallback(async (coords: DeviceCoords | null, force = false) => {
-    const qs = new URLSearchParams();
-    if (coords) {
-      qs.set('lat', String(coords.lat));
-      qs.set('lon', String(coords.lon));
+  const fetchWeatherForCoords = useCallback(async (coords: DeviceCoords | null, _force = false): Promise<WeatherPayload> => {
+    const lat = coords?.lat ?? -6.2244;
+    const lon = coords?.lon ?? 106.8318;
+    const isDevice = Boolean(coords);
+    const hour = new Date().getHours();
+    const isDayFallback = hour >= 6 && hour < 18;
+    try {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&timezone=Asia%2FJakarta`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const json = await res.json();
+        const cur = json?.current ?? {};
+        const code = Number(cur.weather_code ?? 2);
+        const isDay = cur.is_day === 1 || (cur.is_day === undefined && isDayFallback);
+        let condition = 'Cerah Berawan';
+        let icon: WeatherIconKey = isDay ? 'partly-cloudy' : 'clear-night';
+        if (code === 0) {
+          condition = isDay ? 'Cerah' : 'Cerah Malam';
+          icon = isDay ? 'clear-day' : 'clear-night';
+        } else if (code <= 3) {
+          condition = code === 3 ? 'Berawan' : 'Cerah Berawan';
+          icon = code === 3 ? 'cloudy' : isDay ? 'partly-cloudy' : 'clear-night';
+        } else if (code === 45 || code === 48) {
+          condition = 'Berkabut';
+          icon = 'fog';
+        } else if (code >= 51 && code <= 57) {
+          condition = 'Gerimis';
+          icon = 'drizzle';
+        } else if (code >= 61 && code <= 82) {
+          condition = 'Hujan';
+          icon = 'rain';
+        } else if (code >= 95) {
+          condition = 'Hujan Petir';
+          icon = 'storm';
+        }
+        return {
+          location: isDevice ? `GPS (${lat.toFixed(2)}, ${lon.toFixed(2)})` : 'Karet Kuningan, Jaksel',
+          temperatureC: Number(cur.temperature_2m ?? 30),
+          feelsLikeC: Number(cur.apparent_temperature ?? 32),
+          humidityPct: Number(cur.relative_humidity_2m ?? 68),
+          windKmh: Number(cur.wind_speed_10m ?? 10),
+          condition,
+          icon,
+          isDay,
+          source: isDevice ? 'device' : 'default',
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    } catch {
+      // Fallback to Kuningan local baseline when offline
     }
-    if (force) {
-      qs.set('force', '1');
-    }
-    const queryStr = qs.toString() ? `?${qs.toString()}` : '';
-    const res = await fetch(`/api/weather/kuningan${queryStr}`);
-    if (!res.ok) throw new Error('Weather unavailable');
-    return (await res.json()) as WeatherPayload;
+    return {
+      location: 'Karet Kuningan, Jaksel',
+      temperatureC: isDayFallback ? 30 : 26,
+      feelsLikeC: isDayFallback ? 32 : 28,
+      humidityPct: 68,
+      windKmh: 11,
+      condition: isDayFallback ? 'Cerah Berawan' : 'Cerah Malam',
+      icon: isDayFallback ? 'partly-cloudy' : 'clear-night',
+      isDay: isDayFallback,
+      source: 'default',
+      updatedAt: new Date().toISOString(),
+    };
   }, []);
 
   const loadWeather = useCallback(

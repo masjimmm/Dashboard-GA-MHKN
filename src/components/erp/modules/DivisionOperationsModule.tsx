@@ -8,6 +8,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   DivisionOpsRecord,
@@ -539,7 +540,16 @@ export function DivisionOperationsModule({
         )}
       </div>
 
-      {/* Rich Operational Checklist Workspace for Security, Linen, Cleaning Service */}
+      {/* Rich Operational Checklist Workspace / Activity Logs with Smooth Framer Motion Transition */}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={`${menuId}-${viewMode}`}
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+          className="space-y-4"
+        >
       {hasRichChecklist && cfg.checklistDivision && viewMode === 'checklist' ? (
         <DivisionChecklistWorkspace
           divisionId={cfg.checklistDivision}
@@ -1103,6 +1113,8 @@ export function DivisionOperationsModule({
           )}
         </>
       )}
+        </motion.div>
+      </AnimatePresence>
     </div>
   );
 }

@@ -15,6 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CHECKLIST_SHIFTS,
@@ -605,9 +606,17 @@ export function DivisionChecklistWorkspace({
         </div>
       </div>
 
-      {/* Checklist Group Cards (Rounded-3xl Liquid Glass) */}
-      <div className="space-y-5">
-        {visibleGroups.map((grp) => {
+      {/* Checklist Group Cards (Rounded-3xl Liquid Glass with Smooth Framer Motion Transition) */}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={`${activeShift}-${selectedGroupFilter}-${dateIso}`}
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+          className="space-y-5"
+        >
+          {visibleGroups.map((grp) => {
           const gStats = computeChecklistStats(grp.allItems, currentShiftAnswers);
           return (
             <section
@@ -870,7 +879,8 @@ export function DivisionChecklistWorkspace({
             </section>
           );
         })}
-      </div>
+        </motion.div>
+      </AnimatePresence>
 
       {/* Photo Preview Modal */}
       {previewPhoto && (
