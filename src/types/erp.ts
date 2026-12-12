@@ -936,6 +936,7 @@ export interface FleetComplianceTileSummary {
   dueDate: string;
   daysRemaining: number;
   statusLabel: string;
+  scheduledCount?: number;
   targetMenu: ErpMenuId;
 }
 
@@ -1094,6 +1095,7 @@ export interface ErpDashboardSummary {
     isH7Window: boolean;
     daysToNextMonth: number;
     activeItems: MonthlyWorkProgramRecord[];
+    allItems?: MonthlyWorkProgramRecord[];
     completedCount: number;
     nextMonthItems: MonthlyWorkProgramRecord[];
   };

@@ -61,12 +61,14 @@ import {
   diffDaysFromDate,
   filterActiveFacilityTours,
   filterActiveWorkPrograms,
+  getCurrentTransportationShift,
   getDefaultDashboardAccessRules,
   getDefaultPermissionForRoleModule,
   getLocalIsoDate,
   getMonthTurnoverInfo,
   isMeetingRoomUsedForDate,
   syncDerivedModulePermissions,
+  TRANSPORTATION_SHIFT_WINDOWS,
 } from './erpLogic';
 
 export const LOCAL_ERP_DB_STORAGE_KEY = 'mhkn_ga_standalone_db_v1';
@@ -330,14 +332,14 @@ export function createSeedLocalErpDatabase(): LocalErpDatabase {
   ];
 
   const vehicles: VehicleRecord[] = [
-    { id: 'veh-1', vehicleCode: 'VH-001', name: 'Toyota Fortuner', plateNumber: 'B 1362 CJC', brand: 'Toyota', model: 'Fortuner VRZ', vehicleType: 'Mobil', year: 2023, driver: 'Dedi Kurniawan', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Solar Dex', currentOdometer: 28450, status: 'Available', taxDueDate: addDaysIso(today, 45), serviceDueDate: addDaysIso(today, 18), insurance: 'All Risk 2026', notes: 'Unit operasional direksi & manajemen' },
-    { id: 'veh-2', vehicleCode: 'VH-002', name: 'Honda Avanza', plateNumber: 'B 2898 SRA', brand: 'Toyota', model: 'Avanza Veloz', vehicleType: 'Mobil', year: 2022, driver: 'Rahmat Hidayat', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Pertamax', currentOdometer: 41200, status: 'In Use', taxDueDate: addDaysIso(today, 22), serviceDueDate: addDaysIso(today, 9), insurance: 'All Risk 2026', notes: 'Operasional logistik & antar dokumen' },
-    { id: 'veh-3', vehicleCode: 'VH-003', name: 'Shuttle Hiace', plateNumber: 'B 7119 IE', brand: 'Toyota', model: 'Hiace Commuter', vehicleType: 'Mobil', year: 2023, driver: 'Agus Santoso', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Solar Dex', currentOdometer: 36100, status: 'Available', taxDueDate: addDaysIso(today, 62), serviceDueDate: addDaysIso(today, 25), insurance: 'All Risk 2026', notes: 'Shuttle pasien & staf MHKN' },
-    { id: 'veh-4', vehicleCode: 'VH-004', name: 'Honda Avanza', plateNumber: 'B 2683 SRB', brand: 'Toyota', model: 'Avanza G', vehicleType: 'Mobil', year: 2022, driver: 'Bambang Tri', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Pertamax', currentOdometer: 38900, status: 'Available', taxDueDate: addDaysIso(today, 55), serviceDueDate: addDaysIso(today, 30), insurance: 'All Risk 2026', notes: 'Operasional harian GA' },
-    { id: 'veh-5', vehicleCode: 'AMB-001', name: 'Ambulance Operasional 1', plateNumber: 'B 1794 SIX', brand: 'Hyundai', model: 'H-1 Ambulance', vehicleType: 'Ambulance', year: 2023, driver: 'Surya Pratama', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Solar Dex', currentOdometer: 22600, status: 'Available', taxDueDate: addDaysIso(today, 35), serviceDueDate: addDaysIso(today, 12), insurance: 'All Risk Medis', notes: 'Siaga IGD 24 jam · Tabung O2 penuh' },
-    { id: 'veh-6', vehicleCode: 'AMB-002', name: 'Ambulance Operasional 2', plateNumber: 'B 1792 SIX', brand: 'Hyundai', model: 'Staria Ambulance', vehicleType: 'Ambulance', year: 2024, driver: 'Fajar Nugroho', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Solar Dex', currentOdometer: 15800, status: 'Available', taxDueDate: addDaysIso(today, 75), serviceDueDate: addDaysIso(today, 28), insurance: 'All Risk Medis', notes: 'Unit rujukan ICU & evakuasi' },
-    { id: 'veh-7', vehicleCode: 'MTR-001', name: 'Motor Operasional 1', plateNumber: 'B 4368 SPT', brand: 'Honda', model: 'Vario 160', vehicleType: 'Motor', year: 2023, driver: 'Rizky Ramadhan', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Pertamax', currentOdometer: 14200, status: 'Available', taxDueDate: addDaysIso(today, 40), serviceDueDate: addDaysIso(today, 16), insurance: 'TLO 2026', notes: 'Kurir dokumen & farmasi cepat' },
-    { id: 'veh-8', vehicleCode: 'MTR-002', name: 'Motor Operasional 2', plateNumber: 'B 4374 SKW', brand: 'Honda', model: 'Beat Street', vehicleType: 'Motor', year: 2022, driver: 'Yusuf Maulana', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Pertamax', currentOdometer: 19800, status: 'Available', taxDueDate: addDaysIso(today, 14), serviceDueDate: addDaysIso(today, 11), insurance: 'TLO 2026', notes: 'Operasional lapangan perizinan' },
+    { id: 'veh-1', vehicleCode: 'VH-001', name: 'Fortuner', plateNumber: 'B 1362 CJC', brand: 'Toyota', model: 'Fortuner VRZ', vehicleType: 'Mobil', year: 2023, driver: 'Dedi Kurniawan', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Solar Dex', currentOdometer: 28450, status: 'Available', taxDueDate: '', serviceDueDate: '', insurance: 'All Risk 2026', notes: 'Unit operasional direksi & manajemen' },
+    { id: 'veh-3', vehicleCode: 'VH-003', name: 'Shuttle Hiace', plateNumber: 'B 7119 IE', brand: 'Toyota', model: 'Hiace Commuter', vehicleType: 'Mobil', year: 2023, driver: 'Agus Santoso', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Solar Dex', currentOdometer: 36100, status: 'Available', taxDueDate: '', serviceDueDate: '', insurance: 'All Risk 2026', notes: 'Shuttle pasien & staf MHKN' },
+    { id: 'veh-5', vehicleCode: 'AMB-001', name: 'Ambulance Hiace', plateNumber: 'B 1794 SIX', brand: 'Hyundai', model: 'H-1 Ambulance', vehicleType: 'Ambulance', year: 2023, driver: 'Surya Pratama', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Solar Dex', currentOdometer: 22600, status: 'Available', taxDueDate: '', serviceDueDate: '', insurance: 'All Risk Medis', notes: 'Siaga IGD 24 jam · Tabung O2 penuh' },
+    { id: 'veh-7', vehicleCode: 'MTR-001', name: 'Motor Beat', plateNumber: 'B 4368 SPT', brand: 'Honda', model: 'Beat', vehicleType: 'Motor', year: 2023, driver: 'Rizky Ramadhan', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Pertamax', currentOdometer: 14200, status: 'Available', taxDueDate: '', serviceDueDate: '', insurance: 'TLO 2026', notes: 'Kurir dokumen & farmasi cepat' },
+    { id: 'veh-2', vehicleCode: 'VH-002', name: 'Avanza', plateNumber: 'B 2898 SRA', brand: 'Toyota', model: 'Avanza Veloz', vehicleType: 'Mobil', year: 2022, driver: 'Rahmat Hidayat', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Pertamax', currentOdometer: 41200, status: 'Available', taxDueDate: '', serviceDueDate: '', insurance: 'All Risk 2026', notes: 'Operasional logistik & antar dokumen' },
+    { id: 'veh-4', vehicleCode: 'VH-004', name: 'Avanza', plateNumber: 'B 2683 SRB', brand: 'Toyota', model: 'Avanza G', vehicleType: 'Mobil', year: 2022, driver: 'Bambang Tri', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Pertamax', currentOdometer: 38900, status: 'Available', taxDueDate: '', serviceDueDate: '', insurance: 'All Risk 2026', notes: 'Operasional harian GA' },
+    { id: 'veh-6', vehicleCode: 'AMB-002', name: 'Ambulance Luxio', plateNumber: 'B 1792 SIX', brand: 'Daihatsu', model: 'Luxio Ambulance', vehicleType: 'Ambulance', year: 2024, driver: 'Fajar Nugroho', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Solar Dex', currentOdometer: 15800, status: 'Available', taxDueDate: '', serviceDueDate: '', insurance: 'All Risk Medis', notes: 'Unit rujukan ICU & evakuasi' },
+    { id: 'veh-8', vehicleCode: 'MTR-002', name: 'Motor Mio', plateNumber: 'B 4374 SKW', brand: 'Yamaha', model: 'Mio', vehicleType: 'Motor', year: 2022, driver: 'Yusuf Maulana', departmentId: 'dept-drv', departmentName: 'Driver & Transport', fuelType: 'Pertamax', currentOdometer: 19800, status: 'Available', taxDueDate: '', serviceDueDate: '', insurance: 'TLO 2026', notes: 'Operasional lapangan perizinan' },
   ];
 
   const divisionOps: DivisionOpsRecord[] = [
@@ -548,8 +550,8 @@ export function createSeedLocalErpDatabase(): LocalErpDatabase {
       correctiveAction: 'Koordinasi slot lift servis pukul 07:30 WIB.',
       pic: 'Hendra Wijaya',
       dueDate: addDaysIso(today, 3),
-      status: 'In Progress',
-      score: 75,
+      status: 'Closed',
+      score: 100,
     },
     {
       id: 'insp-4',
@@ -574,40 +576,7 @@ export function createSeedLocalErpDatabase(): LocalErpDatabase {
     },
   ];
 
-  const facilityTours: FacilityTourRecord[] = [
-    {
-      id: 'ft-1',
-      tourCode: 'FT-2026-001',
-      tourDate: addDaysIso(today, -1),
-      dueDate: addDaysIso(today, 3),
-      area: 'MHKN - Lantai 2',
-      divisionScope: 'Cleaning Service',
-      subDivisionScope: 'Kebersihan & Sweeping',
-      responsibleUnit: 'Cleaning Service',
-      findingTitle: 'Penambahan Wet Floor Sign di area koridor poli anak',
-      pic: 'Rina Kartika',
-      priority: 'Sedang',
-      followUpAction: 'Pengadaan 2 unit signage baru dari gudang GA.',
-      status: 'Dalam Proses',
-      updatedAt: nowIso,
-    },
-    {
-      id: 'ft-2',
-      tourCode: 'FT-2026-002',
-      tourDate: today,
-      dueDate: addDaysIso(today, 2),
-      area: 'MHKN - Basement',
-      divisionScope: 'Security',
-      subDivisionScope: 'Monitoring Pos & Akses Operasional (Non-CCTV)',
-      responsibleUnit: 'Security',
-      findingTitle: 'Perapihan rambu jalur ambulans dan barrier parkir B1',
-      pic: 'A. Pratama',
-      priority: 'Tinggi',
-      followUpAction: 'Pemasangan ulang cone reflektif di jalur masuk IGD.',
-      status: 'Temuan Baru',
-      updatedAt: nowIso,
-    },
-  ];
+  const facilityTours: FacilityTourRecord[] = [];
 
   const operationalChecklists: OperationalChecklistMonitorRecord[] = [
     {
@@ -641,16 +610,16 @@ export function createSeedLocalErpDatabase(): LocalErpDatabase {
       title: 'Kebersihan Area Klinis, Toilet & Limbah Awal',
       pic: 'Rina Kartika',
       dueDate: today,
-      completedItems: 9,
-      totalItems: 10,
-      completionRate: 90,
-      status: 'Berjalan',
+      completedItems: 5,
+      totalItems: 5,
+      completionRate: 100,
+      status: 'Selesai',
       items: [
         { item: 'Damp mopping disinfektan area klinis & IGD', checked: true },
         { item: 'Disinfeksi high-touch surfaces tiap shift', checked: true },
         { item: 'Sanitasi toilet umum & pengisian sabun/tisu', checked: true },
         { item: 'Pengangkutan sampah 2/3 kapasitas ke TPS', checked: true },
-        { item: 'Serah terima area tugas shift malam', checked: false },
+        { item: 'Serah terima area tugas shift malam', checked: true },
       ],
     },
     {
@@ -662,8 +631,8 @@ export function createSeedLocalErpDatabase(): LocalErpDatabase {
       title: 'Siklus Penerimaan, Pencucian & Distribusi Linen',
       pic: 'Hendra Wijaya',
       dueDate: today,
-      completedItems: 10,
-      totalItems: 10,
+      completedItems: 3,
+      totalItems: 3,
       completionRate: 100,
       status: 'Selesai',
       items: [
@@ -674,27 +643,18 @@ export function createSeedLocalErpDatabase(): LocalErpDatabase {
     },
   ];
 
-  const workPrograms: MonthlyWorkProgramRecord[] = [
-    { id: 'wp-1', programCode: 'PRG-2026-01', monthPeriod, divisionScope: 'Security', title: 'Simulasi Tanggap Darurat Jalur Ambulans & APAR', pic: 'A. Pratama', targetDate: addDaysIso(today, 8), progressPct: 75, status: 'Berjalan', notes: 'Koordinasi dengan tim K3RS & IGD.' },
-    { id: 'wp-2', programCode: 'PRG-2026-02', monthPeriod, divisionScope: 'Linen & Laundry', title: 'Refreshment Stok Linen Paviliun VIP & ICU', pic: 'Hendra Wijaya', targetDate: addDaysIso(today, 12), progressPct: 60, status: 'Berjalan', notes: 'Proses QC barang datang dari vendor.' },
-    { id: 'wp-3', programCode: 'PRG-2026-03', monthPeriod, divisionScope: 'Cleaning Service', title: 'General Deep Cleaning & Coating Lantai Lobi Utama', pic: 'Rina Kartika', targetDate: addDaysIso(today, 6), progressPct: 85, status: 'Berjalan', notes: 'Dijadwalkan selesai akhir pekan ini.' },
-  ];
+  const workPrograms: MonthlyWorkProgramRecord[] = [];
 
-  const risks: MonthlyRiskRecord[] = [
-    { id: 'rsk-1', riskCode: 'RSK-2026-01', monthPeriod, divisionScope: 'Security', riskTitle: 'Kepadatan antrean kendaraan di jalur drop-off IGD saat jam besuk', riskLevel: 'Tinggi', impact: 'Menghambat kecepatan akses ambulans darurat.', mitigationPlan: 'Penempatan petugas pos khusus pengurai arus & barrier jalur ambulans.', mitigationStatus: 'Dalam Mitigasi', followUp: 'Evaluasi harian pada checklist Monitoring Pos.', pic: 'A. Pratama' },
-    { id: 'rsk-2', riskCode: 'RSK-2026-02', monthPeriod, divisionScope: 'Linen & Laundry', riskTitle: 'Fluktuasi BOR meningkatkan kebutuhan mendadak linen OK & rawat inap', riskLevel: 'Sedang', impact: 'Penipisan buffer stok linen bersih pada shift malam.', mitigationPlan: 'Menjaga par-stock minimal 3x kapasitas tempat tidur aktif.', mitigationStatus: 'Terkendali', followUp: 'Monitoring stok akhir harian terpantau aman.', pic: 'Hendra Wijaya' },
-  ];
+  const risks: MonthlyRiskRecord[] = [];
 
   const meetingRooms: MeetingRoomDef[] = [
     { id: 'mr-1', roomCode: 'MR-01', name: 'Ruang Meeting Auditorium Lt.8', floor: 'Lantai 8', capacity: 40 },
     { id: 'mr-2', roomCode: 'MR-02', name: 'Ruang Meeting Rasuna Lt.8', floor: 'Lantai 8', capacity: 16 },
     { id: 'mr-3', roomCode: 'MR-03', name: 'Ruang Meeting Kuningan Lt.8', floor: 'Lantai 8', capacity: 12 },
+    { id: 'mr-4', roomCode: 'MR-04', name: 'Ruang Meeting Boardroom Lt.8', floor: 'Lantai 8', capacity: 10 },
   ];
 
-  const meetingBookings: Array<MeetingRoomBookingItem & { roomId: string }> = [
-    { id: 'mb-1', roomId: 'mr-2', bookingDate: today, slotLabel: '09:00 - 11:00', title: 'Rapat Koordinasi Mingguan General Affairs', organizer: 'Koordinator GA', divisionScope: 'General Affairs', notes: 'Review SLA 9 Bagian' },
-    { id: 'mb-2', roomId: 'mr-3', bookingDate: today, slotLabel: '13:30 - 15:00', title: 'Evaluasi Mutu Vendor Cleaning & Linen', organizer: 'Admin GA', divisionScope: 'Cleaning Service', notes: 'Penilaian KPI Bulanan' },
-  ];
+  const meetingBookings: Array<MeetingRoomBookingItem & { roomId: string }> = [];
 
   const licenses: GaLicenseRecord[] = [
     { id: 'lic-1', licenseCode: 'IZN-2026-001', licenseName: 'Izin Operasional Pengelolaan Parkir RS', issuer: 'Dinas Perhubungan DKI Jakarta', category: 'Outsource', issueDate: '2025-01-15', expiryDate: addDaysIso(today, 90), pic: 'Legal & GA', renewalStatus: 'Aktif', slaDays: 30, notes: 'Dokumen lengkap dan aktif.', createdAt: nowIso },
@@ -702,13 +662,7 @@ export function createSeedLocalErpDatabase(): LocalErpDatabase {
     { id: 'lic-3', licenseCode: 'IZN-2026-003', licenseName: 'Perizinan Operasional Tenant Kafetaria Lobby', issuer: 'Manajemen MHKN', category: 'Tenant', issueDate: '2025-06-01', expiryDate: addDaysIso(today, 120), pic: 'Admin GA', renewalStatus: 'Aktif', slaDays: 14, notes: 'Sertifikat laik hygiene berlaku.', createdAt: nowIso },
   ];
 
-  const budgets: GaBudgetRecord[] = [
-    { id: 'bdg-1', budgetCode: 'BDG-2026-01', divisionName: 'Security', period: monthPeriod, category: 'Alokasi Rutin', title: 'Kontrak Operasional Pengamanan & Perlengkapan Pos', allocatedAmount: 145_000_000, realizedAmount: 132_500_000, requester: 'A. Pratama', verificationStatus: 'Disetujui', notes: 'Realisasi sesuai termin bulanan.', createdAt: nowIso },
-    { id: 'bdg-2', budgetCode: 'BDG-2026-02', divisionName: 'Cleaning Service', period: monthPeriod, category: 'Alokasi Rutin', title: 'Operasional Kebersihan, Chemical & Consumable Sanitasi', allocatedAmount: 165_000_000, realizedAmount: 148_200_000, requester: 'Rina Kartika', verificationStatus: 'Disetujui', notes: 'Termasuk disinfektan standar rumah sakit.', createdAt: nowIso },
-    { id: 'bdg-3', budgetCode: 'BDG-2026-03', divisionName: 'Linen & Laundry', period: monthPeriod, category: 'Alokasi Rutin', title: 'Operasional Laundry, Chemical & Penggantian Linen', allocatedAmount: 98_000_000, realizedAmount: 84_600_000, requester: 'Hendra Wijaya', verificationStatus: 'Disetujui', notes: 'Pengadaan buffer linen rawat inap.', createdAt: nowIso },
-    { id: 'bdg-4', budgetCode: 'BDG-2026-04', divisionName: 'Driver & Transport', period: monthPeriod, category: 'Pengajuan RAB Perbaikan', title: 'BBM, Tol, Servis Berkala & Kesiapan Ambulance', allocatedAmount: 62_000_000, realizedAmount: 49_800_000, requester: 'Dedi Kurniawan', verificationStatus: 'Disetujui', notes: 'Pemeliharaan 8 unit armada MHKN.', createdAt: nowIso },
-    { id: 'bdg-5', budgetCode: 'BDG-2026-05', divisionName: 'Hygiene', period: monthPeriod, category: 'Alokasi Rutin', title: 'Pengangkutan Limbah B3, Pest Control & Uji Lab', allocatedAmount: 78_000_000, realizedAmount: 65_400_000, requester: 'N. Sari', verificationStatus: 'Disetujui', notes: 'Sesuai jadwal vendor berizin.', createdAt: nowIso },
-  ];
+  const budgets: GaBudgetRecord[] = [];
 
   const assets: AssetRecord[] = [
     { id: 'ast-1', assetCode: 'AST-GA-001', name: 'Handy Talky Motorola XiR P3688 (Set 6 Unit)', categoryId: 'cat-sec', categoryName: 'Peralatan Keamanan', description: 'Komunikasi lapangan regu Security', locationId: 'loc-l1', locationName: 'Lobby Utama & IGD', departmentId: 'dept-sec', departmentName: 'Security', purchaseDate: '2024-02-10', purchaseValue: 21_000_000, condition: 'Baik', responsiblePerson: 'A. Pratama', status: 'Aktif', photoUrl: '', qrCode: 'QR-AST-GA-001', notes: 'Baterai cadangan tersedia', createdAt: nowIso },
@@ -753,13 +707,9 @@ export function createSeedLocalErpDatabase(): LocalErpDatabase {
     },
   ];
 
-  const vehicleMaintenance: VehicleMaintenanceRecord[] = [
-    { id: 'vm-1', maintenanceCode: 'SRV-2026-001', vehicleId: 'veh-5', vehicleCode: 'AMB-001', vehicleName: 'Ambulance Operasional 1', plateNumber: 'B 1794 SIX', serviceType: 'Servis Berkala 10.000 KM', serviceDate: addDaysIso(today, -15), odometer: 22100, workshop: 'Bengkel Resmi Hyundai Jaksel', serviceCost: 3_450_000, nextServiceDate: addDaysIso(today, 12), nextServiceOdometer: 32000, status: 'Completed', invoiceRef: 'INV-HYD-882', notes: 'Rem, AC kabin medis & kelistrikan prima.' },
-  ];
+  const vehicleMaintenance: VehicleMaintenanceRecord[] = [];
 
-  const vehicleTax: VehicleTaxRecord[] = [
-    { id: 'vt-1', taxCode: 'TAX-2026-001', vehicleId: 'veh-2', vehicleCode: 'VH-002', vehicleName: 'Honda Avanza', plateNumber: 'B 2898 SRA', taxType: 'Pajak Tahunan STNK', dueDate: addDaysIso(today, 22), amount: 3_850_000, paymentStatus: 'Diproses', paymentDate: null, paymentEvidence: '', pic: 'Dedi Kurniawan', notes: 'Berkas pengesahan STNK diproses biro jasa.' },
-  ];
+  const vehicleTax: VehicleTaxRecord[] = [];
 
   const mortuary: MortuaryRecord[] = [
     { id: 'mrt-1', registrationId: 'MRT-2026-001', recordDate: addDaysIso(today, -1), recordTime: '14:20', referenceNumber: 'REF-MRT-01', unit: 'Kamar Jenazah MHKN', status: 'Selesai', responsibleStaff: 'B. Santoso', notes: 'Serah terima keluarga berjalan tertib & lengkap.', attachmentId: null, completionStatus: 'Selesai', createdAt: nowIso },
@@ -775,7 +725,7 @@ export function createSeedLocalErpDatabase(): LocalErpDatabase {
   ];
 
   return {
-    version: 1,
+    version: 2,
     updatedAt: nowIso,
     settings: {
       companyName: 'Mayapada Hospital Kuningan',
@@ -867,6 +817,38 @@ export function loadLocalErpDb(): LocalErpDatabase {
       vehicles: parsed.vehicles?.length ? parsed.vehicles : defaults.vehicles,
       attachments: parsed.attachments ?? {},
     };
+
+    // Migrate v1 dummy seed records cleanly without touching any user-created data
+    if (!parsed.version || parsed.version < 2) {
+      const legacyTourIds = new Set(['ft-1', 'ft-2']);
+      const legacyProgIds = new Set(['wp-1', 'wp-2', 'wp-3']);
+      const legacyRiskIds = new Set(['rsk-1', 'rsk-2']);
+      const legacyBookingIds = new Set(['mb-1', 'mb-2']);
+      const legacyBudgetIds = new Set(['bdg-1', 'bdg-2', 'bdg-3', 'bdg-4', 'bdg-5']);
+      const legacyMaintIds = new Set(['vm-1']);
+      const legacyTaxIds = new Set(['vt-1']);
+
+      merged.facilityTours = merged.facilityTours.filter((x) => !legacyTourIds.has(x.id));
+      merged.workPrograms = merged.workPrograms.filter((x) => !legacyProgIds.has(x.id));
+      merged.risks = merged.risks.filter((x) => !legacyRiskIds.has(x.id));
+      merged.meetingBookings = merged.meetingBookings.filter((x) => !legacyBookingIds.has(x.id));
+      merged.budgets = merged.budgets.filter((x) => !legacyBudgetIds.has(x.id));
+      merged.vehicleMaintenance = merged.vehicleMaintenance.filter((x) => !legacyMaintIds.has(x.id));
+      merged.vehicleTax = merged.vehicleTax.filter((x) => !legacyTaxIds.has(x.id));
+      merged.inspections = merged.inspections.map((ins) =>
+        ins.id === 'insp-3' ? { ...ins, status: 'Closed', score: 100 } : ins,
+      );
+      if (!merged.meetingRooms.some((r) => r.id === 'mr-4')) {
+        merged.meetingRooms = defaults.meetingRooms;
+      }
+      const isDefaultFleetIds = merged.vehicles.every((v) => v.id.startsWith('veh-'));
+      if (isDefaultFleetIds) {
+        merged.vehicles = defaults.vehicles;
+      }
+      merged.version = 2;
+      window.localStorage.setItem(LOCAL_ERP_DB_STORAGE_KEY, JSON.stringify(merged));
+    }
+
     inMemoryDbCache = merged;
     return merged;
   } catch {
@@ -1095,41 +1077,82 @@ export function buildDashboardSummaryFromLocalDb(
   const notifications: DashboardNotification[] = [];
   const warningList: DashboardWarningItem[] = [];
 
-  for (const v of db.vehicles) {
-    const srvDays = diffDaysFromDate(v.serviceDueDate);
-    if (srvDays < 0) overdueServicesCount += 1;
-    else if (srvDays <= 30) upcomingServicesCount += 1;
+  // 1. Scheduled Servis, Uji KIR, and Pajak Kendaraan (derived strictly from recorded schedules)
+  const pendingMaintSchedules = db.vehicleMaintenance
+    .filter((m) => m.status !== 'Completed' && Boolean(m.nextServiceDate || m.serviceDate))
+    .map((m) => {
+      const dueDate = m.nextServiceDate || m.serviceDate;
+      return {
+        id: m.id,
+        vehicleCode: m.vehicleCode,
+        vehicleName: m.vehicleName,
+        plateNumber: m.plateNumber,
+        dueDate,
+        daysRemaining: diffDaysFromDate(dueDate),
+      };
+    })
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 
-    if (srvDays <= 30) {
+  const pendingKirSchedules = db.vehicleTax
+    .filter((t) => t.paymentStatus !== 'Lunas' && Boolean(t.dueDate) && /kir/i.test(t.taxType))
+    .map((t) => ({
+      id: t.id,
+      vehicleCode: t.vehicleCode,
+      vehicleName: t.vehicleName,
+      plateNumber: t.plateNumber,
+      dueDate: t.dueDate,
+      daysRemaining: diffDaysFromDate(t.dueDate),
+    }))
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+  const pendingTaxSchedules = db.vehicleTax
+    .filter((t) => t.paymentStatus !== 'Lunas' && Boolean(t.dueDate) && !/kir/i.test(t.taxType))
+    .map((t) => ({
+      id: t.id,
+      vehicleCode: t.vehicleCode,
+      vehicleName: t.vehicleName,
+      plateNumber: t.plateNumber,
+      dueDate: t.dueDate,
+      daysRemaining: diffDaysFromDate(t.dueDate),
+    }))
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+  for (const srv of pendingMaintSchedules) {
+    if (srv.daysRemaining < 0) overdueServicesCount += 1;
+    else if (srv.daysRemaining <= 30) upcomingServicesCount += 1;
+
+    if (srv.daysRemaining <= 30) {
       fleetAlerts.push({
-        id: `srv-${v.id}`,
+        id: `srv-${srv.id}`,
         kind: 'Servis',
-        vehicleCode: v.vehicleCode,
-        vehicleName: v.name,
-        plateNumber: v.plateNumber,
-        title: `Jadwal Servis ${v.name} (${v.plateNumber})`,
-        dueDate: v.serviceDueDate,
-        daysRemaining: srvDays,
-        tier: srvDays < 0 ? 'Overdue' : srvDays <= 7 ? '7 Hari' : srvDays <= 14 ? '14 Hari' : '30 Hari',
+        vehicleCode: srv.vehicleCode,
+        vehicleName: srv.vehicleName,
+        plateNumber: srv.plateNumber,
+        title: `Jadwal Servis ${srv.vehicleName} (${srv.plateNumber})`,
+        dueDate: srv.dueDate,
+        daysRemaining: srv.daysRemaining,
+        tier: srv.daysRemaining < 0 ? 'Overdue' : srv.daysRemaining <= 7 ? '7 Hari' : srv.daysRemaining <= 14 ? '14 Hari' : '30 Hari',
         targetMenu: 'vehicle-maintenance',
       });
     }
+  }
 
-    const taxDays = diffDaysFromDate(v.taxDueDate);
-    if (taxDays < 0) overdueTaxesCount += 1;
-    else if (taxDays <= 30) upcomingTaxesCount += 1;
+  for (const tax of [...pendingKirSchedules, ...pendingTaxSchedules]) {
+    if (tax.daysRemaining < 0) overdueTaxesCount += 1;
+    else if (tax.daysRemaining <= 30) upcomingTaxesCount += 1;
 
-    if (taxDays <= 30) {
+    if (tax.daysRemaining <= 30) {
+      const isKir = pendingKirSchedules.some((k) => k.id === tax.id);
       fleetAlerts.push({
-        id: `tax-${v.id}`,
-        kind: 'Pajak',
-        vehicleCode: v.vehicleCode,
-        vehicleName: v.name,
-        plateNumber: v.plateNumber,
-        title: `Pajak STNK ${v.name} (${v.plateNumber})`,
-        dueDate: v.taxDueDate,
-        daysRemaining: taxDays,
-        tier: taxDays < 0 ? 'Overdue' : taxDays <= 7 ? '7 Hari' : taxDays <= 14 ? '14 Hari' : '30 Hari',
+        id: `tax-${tax.id}`,
+        kind: isKir ? 'KIR' : 'Pajak',
+        vehicleCode: tax.vehicleCode,
+        vehicleName: tax.vehicleName,
+        plateNumber: tax.plateNumber,
+        title: `${isKir ? 'Uji KIR' : 'Pajak Kendaraan'} ${tax.vehicleName} (${tax.plateNumber})`,
+        dueDate: tax.dueDate,
+        daysRemaining: tax.daysRemaining,
+        tier: tax.daysRemaining < 0 ? 'Overdue' : tax.daysRemaining <= 7 ? '7 Hari' : tax.daysRemaining <= 14 ? '14 Hari' : '30 Hari',
         targetMenu: 'vehicle-tax',
       });
     }
@@ -1150,9 +1173,9 @@ export function buildDashboardSummaryFromLocalDb(
       warningList.push({
         id: `warn-${a.id}`,
         title: a.title,
-        detail: `${a.kind} jatuh tempo ${a.dueDate} (${a.daysRemaining} hari lagi)`,
+        detail: `${a.kind} jatuh tempo ${a.dueDate} (${a.daysRemaining < 0 ? `terlambat ${Math.abs(a.daysRemaining)} hari` : `${a.daysRemaining} hari lagi`})`,
         category: a.kind,
-        ruleLabel: a.tier,
+        ruleLabel: a.daysRemaining < 0 ? 'Terlambat' : 'Belum Terlaksana',
         severity: sev,
         dueDate: a.dueDate,
         plateNumber: a.plateNumber,
@@ -1173,6 +1196,94 @@ export function buildDashboardSummaryFromLocalDb(
       dueDate: t.dueDate,
       targetMenu: 'dashboard-facility-tour',
     });
+    const tourDays = t.dueDate ? diffDaysFromDate(t.dueDate) : 999;
+    warningList.push({
+      id: `warn-tour-${t.id}`,
+      title: `Facility Tour Belum Selesai — ${t.findingTitle}`,
+      detail: `${t.area} · ${t.responsibleUnit || t.divisionScope} · Due ${t.dueDate}`,
+      category: 'Facility Tour',
+      ruleLabel: tourDays < 0 ? 'Terlambat' : 'Belum Terlaksana',
+      severity: tourDays < 0 || t.priority === 'Tinggi' ? 'critical' : 'warning',
+      dueDate: t.dueDate,
+      targetMenu: 'dashboard-facility-tour',
+    });
+  }
+
+  // Active overdue or unfinished work programs appear in Warning List until completed ('Selesai')
+  const activeWorkProgramsList = filterActiveWorkPrograms(db.workPrograms);
+  for (const wp of activeWorkProgramsList) {
+    if (wp.targetDate && diffDaysFromDate(wp.targetDate) < 0) {
+      warningList.push({
+        id: `warn-prog-${wp.id}`,
+        title: `Program Kerja Melewati Target — ${wp.title}`,
+        detail: `${wp.divisionScope} · Target ${wp.targetDate} (${wp.progressPct}%)`,
+        category: 'Monthly Work Program',
+        ruleLabel: 'Belum Terlaksana',
+        severity: 'warning',
+        dueDate: wp.targetDate,
+        targetMenu: 'dashboard-work-program',
+      });
+    }
+  }
+
+  // Open non-compliant inspections (< 100%) appear in Warning List until Closed
+  for (const ins of db.inspections) {
+    if (ins.status !== 'Closed' && ins.score < 100) {
+      warningList.push({
+        id: `warn-insp-${ins.id}`,
+        title: `Temuan Inspeksi ${ins.inspectionType} Belum Ditutup (${ins.score}%)`,
+        detail: `${ins.location} · ${ins.findings || 'Perlu tindak lanjut perbaikan'}`,
+        category: 'Inspeksi GA',
+        ruleLabel: 'Tidak Sesuai',
+        severity: 'warning',
+        dueDate: ins.dueDate,
+        targetMenu:
+          ins.inspectionType === 'Daily'
+            ? 'inspection-daily'
+            : ins.inspectionType === 'Monthly'
+              ? 'inspection-monthly'
+              : 'inspection-weekly',
+      });
+    }
+  }
+
+  // Division daily checklists marked 'tidak_sesuai' today appear in Warning List until fixed to 'sesuai'
+  if (typeof window !== 'undefined') {
+    const divTargets: Array<{ key: 'security' | 'linen' | 'cleaning'; label: string; menu: ErpMenuId }> = [
+      { key: 'security', label: 'Security', menu: 'div-security-patrol' },
+      { key: 'linen', label: 'Linen & Laundry', menu: 'div-linen-stock' },
+      { key: 'cleaning', label: 'Cleaning Service', menu: 'div-cleaning-sweeping' },
+    ];
+    for (const div of divTargets) {
+      try {
+        const raw = window.localStorage.getItem(`mhkn_ga_div_checklist_v1_${div.key}_${today}`);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as {
+          answers?: Record<string, Record<string, { status?: string; note?: string }>>;
+        };
+        let nonCompliantCount = 0;
+        const answersByShift = parsed.answers ?? {};
+        for (const shiftMap of Object.values(answersByShift)) {
+          for (const ans of Object.values(shiftMap ?? {})) {
+            if (ans?.status === 'tidak_sesuai') nonCompliantCount += 1;
+          }
+        }
+        if (nonCompliantCount > 0) {
+          warningList.push({
+            id: `warn-div-chk-${div.key}-${today}`,
+            title: `${nonCompliantCount} Item Checklist ${div.label} Tidak Sesuai`,
+            detail: `Ditemukan ${nonCompliantCount} item berstatus "Tidak Sesuai" pada checklist harian ${today}. Segera tindak lanjuti agar hilang dari daftar peringatan.`,
+            category: `Checklist ${div.label}`,
+            ruleLabel: 'Tidak Sesuai',
+            severity: 'warning',
+            dueDate: today,
+            targetMenu: div.menu,
+          });
+        }
+      } catch {
+        // ignore storage parse error
+      }
+    }
   }
 
   const fleetDailyUnits: DashboardFleetDailyUnitStatus[] = db.vehicles.map((v, idx) => {
@@ -1185,7 +1296,7 @@ export function buildDashboardSummaryFromLocalDb(
       plateNumber: v.plateNumber,
       vehicleLabel: v.name,
       kind,
-      column: idx % 2 === 0 ? 1 : 2,
+      column: idx < 4 ? 1 : 2,
       shifts: {
         P: logsToday.some((l) => l.shift === 'P'),
         S: logsToday.some((l) => l.shift === 'S'),
@@ -1197,7 +1308,44 @@ export function buildDashboardSummaryFromLocalDb(
   const pCount = fleetDailyUnits.filter((u) => u.shifts.P).length;
   const sCount = fleetDailyUnits.filter((u) => u.shifts.S).length;
   const mCount = fleetDailyUnits.filter((u) => u.shifts.M).length;
-  const pendingVehicleCount = fleetDailyUnits.filter((u) => !u.shifts.P && !u.shifts.S && !u.shifts.M).length;
+  const activeShiftKey = getCurrentTransportationShift();
+  const activeShiftWindow =
+    TRANSPORTATION_SHIFT_WINDOWS.find((w) => w.key === activeShiftKey) ?? TRANSPORTATION_SHIFT_WINDOWS[2];
+  const uncheckedActiveShiftUnits = fleetDailyUnits.filter((u) => !u.shifts[activeShiftKey]);
+  const pendingVehicleCount = uncheckedActiveShiftUnits.length;
+
+  // Real-time Warning List entry for unchecked operational vehicles on active shift
+  // Automatically removed as soon as all vehicles for the active shift are checked!
+  if (uncheckedActiveShiftUnits.length > 0) {
+    const previewPlates = uncheckedActiveShiftUnits
+      .slice(0, 4)
+      .map((u) => u.plateNumber)
+      .join(', ');
+    const extraCount = uncheckedActiveShiftUnits.length - 4;
+    const plateDetail =
+      extraCount > 0 ? `${previewPlates} +${extraCount} unit lainnya` : previewPlates;
+
+    warningList.unshift({
+      id: `warn-fleet-shift-${activeShiftKey}-${today}`,
+      title: `${uncheckedActiveShiftUnits.length} Kendaraan Belum Diceklis — Shift ${activeShiftWindow.label} (${activeShiftWindow.windowText})`,
+      detail: plateDetail,
+      category: 'Operational Checklist',
+      ruleLabel: 'Belum Terlaksana',
+      severity: 'critical',
+      dueDate: today,
+      targetMenu: 'dashboard-operational-checklist',
+    });
+
+    notifications.unshift({
+      id: `notif-fleet-shift-${activeShiftKey}-${today}`,
+      type: 'service',
+      severity: 'critical',
+      title: `${uncheckedActiveShiftUnits.length} Kendaraan Belum Diceklis`,
+      subtitle: `Shift ${activeShiftWindow.label} (${activeShiftWindow.windowText}) · ${plateDetail}`,
+      dueDate: today,
+      targetMenu: 'dashboard-operational-checklist',
+    });
+  }
 
   const rooms = db.meetingRooms.map((rm) => {
     const rmBookings = db.meetingBookings.filter(
@@ -1255,8 +1403,9 @@ export function buildDashboardSummaryFromLocalDb(
   const totalBudget = budgetDivisions.reduce((s, d) => s + d.allocatedAmount, 0);
   const totalActual = budgetDivisions.reduce((s, d) => s + d.realizedAmount, 0);
 
-  const nearestSrv = [...db.vehicles].sort((a, b) => a.serviceDueDate.localeCompare(b.serviceDueDate))[0];
-  const nearestTax = [...db.vehicles].sort((a, b) => a.taxDueDate.localeCompare(b.taxDueDate))[0];
+  const nearestSrv = pendingMaintSchedules[0] ?? null;
+  const nearestKir = pendingKirSchedules[0] ?? null;
+  const nearestTax = pendingTaxSchedules[0] ?? null;
 
   return {
     kpis: {
@@ -1336,40 +1485,56 @@ export function buildDashboardSummaryFromLocalDb(
     operationalChecklistMonitor: {
       items: db.operationalChecklists,
       fleetAlerts,
-      fleetComplianceSummary: nearestSrv && nearestTax
-        ? {
-            servis: {
-              kind: 'Servis',
-              title: 'Jadwal Servis Terdekat',
-              vehicleLabel: nearestSrv.name,
-              plateNumber: nearestSrv.plateNumber,
-              dueDate: nearestSrv.serviceDueDate,
-              daysRemaining: diffDaysFromDate(nearestSrv.serviceDueDate),
-              statusLabel: diffDaysFromDate(nearestSrv.serviceDueDate) <= 14 ? 'Segera Servis' : 'Terjadwal',
-              targetMenu: 'vehicle-maintenance',
-            },
-            kir: {
-              kind: 'KIR',
-              title: 'Uji KIR Ambulance & Shuttle',
-              vehicleLabel: 'Shuttle Hiace',
-              plateNumber: 'B 7119 IE',
-              dueDate: addDaysIso(today, 34),
-              daysRemaining: 34,
-              statusLabel: 'Aktif · Aman',
-              targetMenu: 'vehicle-tax',
-            },
-            pajak: {
-              kind: 'Pajak',
-              title: 'Jatuh Tempo Pajak STNK',
-              vehicleLabel: nearestTax.name,
-              plateNumber: nearestTax.plateNumber,
-              dueDate: nearestTax.taxDueDate,
-              daysRemaining: diffDaysFromDate(nearestTax.taxDueDate),
-              statusLabel: diffDaysFromDate(nearestTax.taxDueDate) <= 14 ? 'Segera Bayar' : 'Aktif',
-              targetMenu: 'vehicle-tax',
-            },
-          }
-        : undefined,
+      fleetComplianceSummary: {
+        servis: {
+          kind: 'Servis',
+          title: 'Servis Kendaraan',
+          vehicleLabel: nearestSrv?.vehicleName ?? '',
+          plateNumber: nearestSrv?.plateNumber ?? '',
+          dueDate: nearestSrv?.dueDate ?? '',
+          daysRemaining: nearestSrv?.daysRemaining ?? 999,
+          scheduledCount: pendingMaintSchedules.length,
+          statusLabel:
+            pendingMaintSchedules.length === 0
+              ? 'Kosong'
+              : nearestSrv && nearestSrv.daysRemaining < 0
+                ? 'Terlambat'
+                : `${pendingMaintSchedules.length} Jadwal`,
+          targetMenu: 'vehicle-maintenance',
+        },
+        kir: {
+          kind: 'KIR',
+          title: 'Uji KIR',
+          vehicleLabel: nearestKir?.vehicleName ?? '',
+          plateNumber: nearestKir?.plateNumber ?? '',
+          dueDate: nearestKir?.dueDate ?? '',
+          daysRemaining: nearestKir?.daysRemaining ?? 999,
+          scheduledCount: pendingKirSchedules.length,
+          statusLabel:
+            pendingKirSchedules.length === 0
+              ? 'Kosong'
+              : nearestKir && nearestKir.daysRemaining < 0
+                ? 'Terlambat'
+                : `${pendingKirSchedules.length} Jadwal`,
+          targetMenu: 'vehicle-tax',
+        },
+        pajak: {
+          kind: 'Pajak',
+          title: 'Pajak Kendaraan',
+          vehicleLabel: nearestTax?.vehicleName ?? '',
+          plateNumber: nearestTax?.plateNumber ?? '',
+          dueDate: nearestTax?.dueDate ?? '',
+          daysRemaining: nearestTax?.daysRemaining ?? 999,
+          scheduledCount: pendingTaxSchedules.length,
+          statusLabel:
+            pendingTaxSchedules.length === 0
+              ? 'Kosong'
+              : nearestTax && nearestTax.daysRemaining < 0
+                ? 'Terlambat'
+                : `${pendingTaxSchedules.length} Jadwal`,
+          targetMenu: 'vehicle-tax',
+        },
+      },
       fleetDailyStatus: {
         date: today,
         pendingVehicleCount,
@@ -1387,7 +1552,8 @@ export function buildDashboardSummaryFromLocalDb(
       nextMonth: turnover.nextMonth,
       isH7Window: turnover.isH7Window,
       daysToNextMonth: turnover.daysToNextMonth,
-      activeItems: filterActiveWorkPrograms(db.workPrograms),
+      activeItems: activeWorkProgramsList,
+      allItems: db.workPrograms,
       completedCount: db.workPrograms.filter((w) => w.status === 'Selesai' || w.progressPct >= 100).length,
       nextMonthItems: db.workPrograms.filter((w) => w.monthPeriod === turnover.nextMonth),
     },

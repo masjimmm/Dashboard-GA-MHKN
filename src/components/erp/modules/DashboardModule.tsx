@@ -346,13 +346,20 @@ export function DashboardModule({
     signatureData?: string | null;
   } | null>(null);
 
-  // Work Program Modal
+  // Work Program Modal & Selected Month/Year Dropdowns
   const [progModalOpen, setProgModalOpen] = useState(false);
   const [progTitle, setProgTitle] = useState('');
   const [progDivision, setProgDivision] = useState(fixedDivision || 'Security');
   const [progPeriod, setProgPeriod] = useState<'current' | 'next'>('current');
   const [progTargetDate, setProgTargetDate] = useState('');
   const [progNotes, setProgNotes] = useState('');
+  const [progSelectedMonth, setProgSelectedMonth] = useState<string>(() =>
+    String(new Date().getMonth() + 1).padStart(2, '0'),
+  );
+  const [progSelectedYear, setProgSelectedYear] = useState<string>(() =>
+    String(new Date().getFullYear()),
+  );
+  const selectedWorkProgramPeriod = `${progSelectedYear}-${progSelectedMonth}`;
 
   // Risk Register Modal & Month/Year Period Filter
   const [riskModalOpen, setRiskModalOpen] = useState(false);
@@ -735,7 +742,8 @@ export function DashboardModule({
 
   const handleCreateWorkProgram = async (e: FormEvent) => {
     e.preventDefault();
-    const targetMonth = progPeriod === 'next' ? workPrograms.nextMonth : workPrograms.currentMonth;
+    const targetMonth =
+      progPeriod === 'next' ? workPrograms.nextMonth : selectedWorkProgramPeriod || workPrograms.currentMonth;
     await runMutation('create-prog', async () => {
       await erpApi.createWorkProgram(token, {
         title: progTitle,
@@ -3061,16 +3069,24 @@ export function DashboardModule({
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {complianceTiles.map(({ key, tile, targetMenu, icon: TileIcon, iconCls }) => {
-                  const hasSchedule = Boolean(tile.plateNumber || tile.dueDate);
-                  const isOverdue = hasSchedule && (tile.daysRemaining < 0 || tile.statusLabel === 'Overdue');
+                  const scheduledCount = tile.scheduledCount ?? (tile.plateNumber || tile.dueDate ? 1 : 0);
+                  const hasSchedule = scheduledCount > 0 && Boolean(tile.plateNumber || tile.dueDate);
+                  const isOverdue = hasSchedule && (tile.daysRemaining < 0 || tile.statusLabel === 'Overdue' || tile.statusLabel === 'Terlambat');
+                  const badgeLabel = !hasSchedule
+                    ? 'Kosong'
+                    : isOverdue
+                      ? 'Terlambat'
+                      : scheduledCount > 0
+                        ? `${scheduledCount} Jadwal`
+                        : tile.statusLabel;
                   return (
                     <button
                       key={key}
                       type="button"
                       onClick={() => onNavigate(targetMenu)}
-                      className="text-left rounded-xl glass-sunken p-3.5 border border-white/80 dark:border-slate-700/60 hover:brightness-[1.03] transition-all flex items-start gap-3"
+                      className="text-left rounded-[22px] glass-sunken p-3.5 border border-white/80 dark:border-slate-700/60 hover:brightness-[1.03] transition-all flex items-start gap-3 cursor-pointer"
                     >
-                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${iconCls}`}>
+                      <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${iconCls}`}>
                         <TileIcon className="w-4 h-4" />
                       </div>
                       <div className="min-w-0 flex-1 space-y-1">
@@ -3079,15 +3095,15 @@ export function DashboardModule({
                             {tile.title}
                           </span>
                           <span
-                            className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md ${
+                            className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full whitespace-nowrap ${
                               !hasSchedule
-                                ? 'bg-slate-200/70 dark:bg-slate-700/70 text-slate-500 dark:text-slate-300'
+                                ? 'bg-slate-200/75 dark:bg-slate-700/70 text-slate-500 dark:text-slate-300'
                                 : isOverdue
-                                ? 'bg-[#FF0000]/15 text-[#FF0000]'
-                                : 'bg-[#00A859]/15 text-[#00A859]'
+                                  ? 'bg-[#FF0000]/15 text-[#FF0000]'
+                                  : 'bg-[#00A859]/15 text-[#00A859]'
                             }`}
                           >
-                            {!hasSchedule ? 'Kosong' : isOverdue ? 'Terlambat' : tile.statusLabel}
+                            {badgeLabel}
                           </span>
                         </div>
                         {hasSchedule ? (
@@ -3289,7 +3305,36 @@ export function DashboardModule({
                 )}
 
                 {/* [KANAN] MONTHLY WORK PROGRAM */}
-                {showWorkProgramCard && (
+                {showWorkProgramCard && (() => {
+                  const allWorkProgramRecords = workPrograms.allItems ?? workPrograms.activeItems;
+                  const periodMatchedPrograms = allWorkProgramRecords.filter(
+                    (p) => !p.monthPeriod || p.monthPeriod === selectedWorkProgramPeriod,
+                  );
+                  const activePeriodPrograms = periodMatchedPrograms.filter(
+                    (p) => p.status !== 'Selesai' && p.progressPct < 100,
+                  );
+                  const completedPeriodCount = periodMatchedPrograms.filter(
+                    (p) => p.status === 'Selesai' || p.progressPct >= 100,
+                  ).length;
+
+                  const monthOptions = [
+                    { value: '01', label: 'Januari' },
+                    { value: '02', label: 'Februari' },
+                    { value: '03', label: 'Maret' },
+                    { value: '04', label: 'April' },
+                    { value: '05', label: 'Mei' },
+                    { value: '06', label: 'Juni' },
+                    { value: '07', label: 'Juli' },
+                    { value: '08', label: 'Agustus' },
+                    { value: '09', label: 'September' },
+                    { value: '10', label: 'Oktober' },
+                    { value: '11', label: 'November' },
+                    { value: '12', label: 'Desember' },
+                  ];
+                  const baseYear = new Date().getFullYear();
+                  const yearOptions = [baseYear - 1, baseYear, baseYear + 1, baseYear + 2].map(String);
+
+                  return (
                   <section className="glass-raised rounded-2xl p-5 flex flex-col justify-between gap-4 border border-white/90 dark:border-sky-400/20">
                     <div className="space-y-3.5">
                       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -3302,7 +3347,7 @@ export function DashboardModule({
                               Monthly Work Program
                             </h3>
                             <div className="text-lg font-bold font-mono tabular-nums text-[#0077B6] dark:text-sky-300 leading-tight mt-0.5">
-                              {workPrograms.activeItems.length} Program Aktif
+                              {activePeriodPrograms.length} Program Aktif
                             </div>
                           </div>
                         </div>
@@ -3316,7 +3361,7 @@ export function DashboardModule({
                                 setProgPeriod('current');
                                 setProgModalOpen(true);
                               }}
-                              className="btn-ocean inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap"
+                              className="btn-fresh inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-bold whitespace-nowrap cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               Input
@@ -3325,7 +3370,7 @@ export function DashboardModule({
                           <button
                             type="button"
                             onClick={() => onNavigate('dashboard-work-program')}
-                            className="inline-flex items-center gap-1 text-xs font-bold text-[#0077B6] dark:text-sky-400 hover:underline whitespace-nowrap"
+                            className="inline-flex items-center gap-1 text-xs font-bold text-[#0077B6] dark:text-sky-400 hover:underline whitespace-nowrap cursor-pointer"
                           >
                             Kelola
                             <ArrowRight className="w-3.5 h-3.5" />
@@ -3356,15 +3401,40 @@ export function DashboardModule({
                       )}
 
                       <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
-                        {workPrograms.activeItems.length === 0 ? (
-                          <div className="rounded-xl glass-sunken py-8 px-4 text-center space-y-2 border border-dashed border-[#0077B6]/30">
+                        {activePeriodPrograms.length === 0 ? (
+                          <div className="rounded-[22px] glass-sunken py-7 px-4 text-center space-y-2.5 border border-dashed border-[#0077B6]/30">
                             <Sparkles className="w-5 h-5 text-[#00A859] mx-auto" />
                             <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
                               Daftar Program Kerja Bulan Berjalan Kosong · Siap Input
                             </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                              Belum ada program kerja aktif untuk {formatIndonesianMonthYear(workPrograms.currentMonth)}.
-                            </p>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-center gap-1.5">
+                              <span>Belum ada program kerja aktif untuk</span>
+                              <select
+                                aria-label="Pilih bulan program kerja"
+                                value={progSelectedMonth}
+                                onChange={(e) => setProgSelectedMonth(e.target.value)}
+                                className="px-2.5 py-1 rounded-full bg-white/85 dark:bg-slate-900/80 border border-[#0077B6]/25 text-[11px] font-bold text-[#0B2C5F] dark:text-sky-200 focus:outline-none cursor-pointer"
+                              >
+                                {monthOptions.map((m) => (
+                                  <option key={m.value} value={m.value}>
+                                    {m.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                aria-label="Pilih tahun program kerja"
+                                value={progSelectedYear}
+                                onChange={(e) => setProgSelectedYear(e.target.value)}
+                                className="px-2.5 py-1 rounded-full bg-white/85 dark:bg-slate-900/80 border border-[#0077B6]/25 text-[11px] font-bold font-mono text-[#0B2C5F] dark:text-sky-200 focus:outline-none cursor-pointer"
+                              >
+                                {yearOptions.map((y) => (
+                                  <option key={y} value={y}>
+                                    {y}
+                                  </option>
+                                ))}
+                              </select>
+                              <span>.</span>
+                            </div>
                             {canCreateProg && (
                               <button
                                 type="button"
@@ -3373,7 +3443,7 @@ export function DashboardModule({
                                   setProgPeriod('current');
                                   setProgModalOpen(true);
                                 }}
-                                className="btn-fresh inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold"
+                                className="btn-fresh inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[11px] font-bold cursor-pointer"
                               >
                                 <Plus className="w-3.5 h-3.5" />
                                 Tambah Program Kerja
@@ -3381,7 +3451,7 @@ export function DashboardModule({
                             )}
                           </div>
                         ) : (
-                          workPrograms.activeItems.map((prog) => (
+                          activePeriodPrograms.map((prog) => (
                             <div
                               key={prog.id}
                               className="rounded-xl glass-sunken px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-white/75 dark:border-slate-700/60"
@@ -3411,7 +3481,7 @@ export function DashboardModule({
                                         e.target.value as 'Belum Mulai' | 'Berjalan' | 'Selesai',
                                       )
                                     }
-                                    className="px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-[#00A859]/35 text-[11px] font-semibold text-slate-800 dark:text-slate-100"
+                                    className="px-2.5 py-1.5 rounded-full bg-white/90 dark:bg-slate-900/90 border border-[#00A859]/35 text-[11px] font-semibold text-slate-800 dark:text-slate-100"
                                   >
                                     <option value="Belum Mulai">Belum Pengerjaan</option>
                                     <option value="Berjalan">Sedang Pengerjaan</option>
@@ -3436,11 +3506,12 @@ export function DashboardModule({
                     <div className="pt-2.5 border-t border-slate-200/70 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                       <span>Program berstatus &ldquo;Selesai&rdquo; otomatis hilang dari tampilan depan.</span>
                       <span className="font-mono font-semibold text-[#00A859] shrink-0">
-                        {workPrograms.completedCount} Selesai
+                        {completedPeriodCount} Selesai
                       </span>
                     </div>
                   </section>
-                )}
+                  );
+                })()}
               </div>
             )}
 
@@ -3575,10 +3646,9 @@ export function DashboardModule({
               </div>
             )}
 
-            {/* ==================== BARIS 4: KARTU WARNING LIST (NOTIFIKASI DRIVER & TRANSPORT) ==================== */}
+            {/* ==================== BARIS 4: KARTU WARNING LIST (NOTIFIKASI PEKERJAAN BELUM TERLAKSANA / TIDAK SESUAI) ==================== */}
             {showWarningListCard && (() => {
               const warningItems = data.warningList ?? [];
-              const criticalCount = warningItems.filter((w) => w.severity === 'critical').length;
               return (
                 <section
                   data-testid="dashboard-warning-list-card"
@@ -3588,34 +3658,36 @@ export function DashboardModule({
                       : 'border-white/90 dark:border-sky-400/20'
                   }`}
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex items-start gap-3">
-                      <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border backdrop-blur-md bg-rose-500/12 text-[#DC2626] dark:text-rose-300 border-rose-400/30">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 border backdrop-blur-md bg-gradient-to-br from-amber-400/20 to-rose-500/20 text-[#DC2626] dark:text-rose-300 border-rose-400/30">
                         <AlertTriangle className="w-5 h-5" />
                       </div>
-                      <div className="flex items-center">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-bold text-[#0B2C5F] dark:text-white tracking-tight">
-                            Warning List
-                          </h3>
-                          {warningItems.length > 0 && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/15 text-[#DC2626] dark:text-rose-300 border border-rose-400/30 font-mono">
-                              {warningItems.length} Notifikasi Aktif{criticalCount > 0 ? ` · ${criticalCount} Kritis` : ''}
-                            </span>
-                          )}
-                        </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-bold text-[#0B2C5F] dark:text-white tracking-tight">
+                          Warning List
+                        </h3>
+                        <span
+                          className={`inline-flex items-center px-3 py-0.5 rounded-full text-[11px] font-bold font-mono border ${
+                            warningItems.length > 0
+                              ? 'bg-rose-500/15 text-[#DC2626] dark:text-rose-300 border-rose-400/30'
+                              : 'bg-emerald-500/15 text-[#00A859] dark:text-emerald-300 border-emerald-400/30'
+                          }`}
+                        >
+                          {warningItems.length} Notifikasi Aktif
+                        </span>
                       </div>
                     </div>
                   </div>
 
                   {warningItems.length === 0 ? (
-                    <div className="min-h-[110px] rounded-xl glass-sunken border border-white/75 dark:border-slate-700/60 flex items-center justify-center px-4">
-                      <span className="text-xs text-slate-400 dark:text-slate-500">
-                        Belum ada peringatan aktif — seluruh pekerjaan operasional &amp; formulir logbook telah terlaksana lengkap sesuai standar.
+                    <div className="min-h-[110px] rounded-[22px] glass-sunken border border-white/75 dark:border-slate-700/60 flex items-center justify-center px-4 text-center">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Belum ada peringatan aktif — seluruh pekerjaan operasional &amp; formulir logbook telah sesuai atau diselesaikan.
                       </span>
                     </div>
                   ) : (
-                    <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                    <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
                       {warningItems.map((warn) => {
                         const isCritical = warn.severity === 'critical';
                         return (
@@ -3623,25 +3695,22 @@ export function DashboardModule({
                             key={warn.id}
                             type="button"
                             onClick={() => onNavigate(warn.targetMenu)}
-                            className={`w-full text-left rounded-xl p-3.5 border transition-all hover:brightness-[1.03] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                            className={`w-full text-left rounded-[22px] p-4 border transition-all hover:brightness-[1.03] flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer ${
                               isCritical
                                 ? 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-300/75 dark:border-rose-700/50'
                                 : 'bg-amber-50/80 dark:bg-amber-950/25 border-amber-300/75 dark:border-amber-700/50'
                             }`}
                           >
-                            <div className="min-w-0 flex items-start gap-2.5">
+                            <div className="min-w-0 flex items-start gap-3">
                               <AlertTriangle
                                 className={`w-4 h-4 mt-0.5 shrink-0 ${
                                   isCritical ? 'text-[#DC2626] dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'
                                 }`}
                               />
-                              <div className="min-w-0 space-y-0.5">
+                              <div className="min-w-0 space-y-1">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white/85 dark:bg-slate-900/70 text-[#0D3B7A] dark:text-sky-300 border border-slate-200/80 dark:border-slate-700">
-                                    {warn.category}
-                                  </span>
                                   <span
-                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                                    className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
                                       isCritical
                                         ? 'bg-rose-600 text-white'
                                         : 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
@@ -3649,16 +3718,19 @@ export function DashboardModule({
                                   >
                                     {warn.ruleLabel}
                                   </span>
+                                  <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-white/85 dark:bg-slate-900/70 text-[#0D3B7A] dark:text-sky-300 border border-slate-200/80 dark:border-slate-700">
+                                    {warn.category}
+                                  </span>
                                 </div>
                                 <div className="text-xs font-bold text-slate-900 dark:text-white">
                                   {warn.title}
                                 </div>
-                                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                                <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300">
                                   {warn.detail}
                                 </div>
                               </div>
                             </div>
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1D63B8] dark:text-sky-300 whitespace-nowrap shrink-0">
+                            <span className="inline-flex items-center gap-1 text-xs font-bold text-[#0077B6] dark:text-sky-300 whitespace-nowrap shrink-0">
                               Tindak Lanjuti
                               <ArrowRight className="w-3.5 h-3.5" />
                             </span>

@@ -180,9 +180,9 @@ export function TransportationChecklistMonitorCard({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border backdrop-blur-md ${
+              className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 border backdrop-blur-md ${
                 pendingCountForSelectedShift > 0
-                  ? 'bg-red-500/12 text-[#DC2626] dark:text-red-400 border-red-400/30'
+                  ? 'bg-gradient-to-br from-amber-400/25 via-orange-500/15 to-rose-500/20 text-[#DC2626] dark:text-amber-300 border-amber-400/50 dark:border-rose-400/40'
                   : 'bg-[#00A859]/14 text-[#00A859] dark:text-emerald-300 border-[#00A859]/30'
               }`}
             >
