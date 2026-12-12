@@ -77,9 +77,7 @@ import {
   compressImageFileToJpeg,
   type CompressedCameraPhoto,
 } from '../../../utils/imageCompress';
-import { AdminWorkflowRecapPanel } from '../AdminWorkflowRecapPanel';
 import { CameraCaptureModal } from '../CameraCaptureModal';
-import { ComplianceTrendChartCard } from '../ComplianceTrendChartCard';
 import { BudgetVsActualChart } from '../ErpCharts';
 import { DashboardWeatherWidget } from '../DashboardWeatherWidget';
 import { FacilityTourHistoryPanel } from '../FacilityTourHistoryPanel';
@@ -202,7 +200,6 @@ export function DashboardModule({
   onSelectChecklistVehicle,
   onNavigate,
   onBack,
-  onOpenPdfSettings,
   onRefreshDashboard,
 }: DashboardModuleProps) {
   const activeRules = dashboardAccessRules ?? data?.dashboardAccessRules ?? getDefaultDashboardAccessRules();
@@ -3041,14 +3038,6 @@ export function DashboardModule({
 
         return (
           <div className="space-y-5">
-            {roleCode === 'SUPER_ADMIN' && (
-              <AdminWorkflowRecapPanel
-                userName={userName}
-                onNavigate={onNavigate}
-                onOpenPdfSettings={onOpenPdfSettings}
-              />
-            )}
-            <ComplianceTrendChartCard />
             {/* ==================== TOP FULL-WIDTH: KARTU RAPOR KENDARAAN ==================== */}
             <section className="glass-raised rounded-2xl p-5 space-y-4 border border-white/90 dark:border-sky-400/20">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
