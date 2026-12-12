@@ -251,7 +251,7 @@ export function ErpSidebar({
         items: [
           {
             id: 'dashboard',
-            label: 'Dashboard Rekapitulasi',
+            label: 'Dashboard',
             icon: <LayoutDashboard className="w-4 h-4 shrink-0" />,
             matches: [
               'dashboard',
