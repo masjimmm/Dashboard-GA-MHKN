@@ -1247,6 +1247,22 @@ export function buildDashboardSummaryFromLocalDb(
     }
   }
 
+  // Incomplete Mortuary logbook records appear in Warning List until completed ('Selesai')
+  for (const mrt of db.mortuary) {
+    if (mrt.completionStatus === 'Belum Selesai' || mrt.status !== 'Selesai') {
+      warningList.push({
+        id: `warn-mrt-${mrt.id}`,
+        title: `Logbook Pengelolaan Jenazah (Mortuary) Belum Lengkap — ${mrt.registrationId}`,
+        detail: `${mrt.unit || 'Kamar Jenazah MHKN'} · ${mrt.notes || 'Lengkapi kolom wajib & pengesahan petugas'}`,
+        category: 'Pengelolaan Jenazah (Mortuary)',
+        ruleLabel: 'Belum Terlaksana',
+        severity: 'warning',
+        dueDate: mrt.recordDate || today,
+        targetMenu: 'mortuary-history',
+      });
+    }
+  }
+
   // Division daily checklists marked 'tidak_sesuai' today appear in Warning List until fixed to 'sesuai'
   if (typeof window !== 'undefined') {
     const divTargets: Array<{ key: 'security' | 'linen' | 'cleaning'; label: string; menu: ErpMenuId }> = [

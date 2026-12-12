@@ -374,7 +374,7 @@ export function ErpSidebar({
             ? [
                 {
                   id: 'mortuary' as ErpMenuId,
-                  label: 'Mortuary',
+                  label: 'Pengelolaan Jenazah (Mortuary)',
                   icon: <Activity className="w-4 h-4 shrink-0" />,
                   matches: ['mortuary', 'mortuary-history'] as ErpMenuId[],
                 },

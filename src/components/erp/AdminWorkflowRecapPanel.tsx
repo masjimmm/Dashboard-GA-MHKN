@@ -84,7 +84,7 @@ export function AdminWorkflowRecapPanel({
   ];
 
   const adminDivisions: Array<{ label: string; menu: ErpMenuId; desc: string; icon: typeof Activity }> = [
-    { label: 'Mortuary', menu: 'mortuary', desc: 'Logbook & APD Kamar Jenazah', icon: Activity },
+    { label: 'Pengelolaan Jenazah (Mortuary)', menu: 'mortuary', desc: 'Logbook & APD Kamar Jenazah', icon: Activity },
     { label: 'Aset', menu: 'assets', desc: 'Inventaris Aset Non Medis', icon: Package },
     { label: 'Ijin / Perizinan', menu: 'vehicle-tax', desc: 'Kendaraan, Outsource & Tenant', icon: FileCheck2 },
     { label: 'Budget', menu: 'div-budget-mon', desc: 'Alokasi, RAB & Verifikasi', icon: Wallet },
